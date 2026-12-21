@@ -1,0 +1,11 @@
+[package]
+name = "machinekit-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Limits, errors, a bounded byte cursor and the mkstate container for machinekit"
+publish = false
+
+[lints]
+workspace = true

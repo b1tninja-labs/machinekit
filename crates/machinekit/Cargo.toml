@@ -1,0 +1,15 @@
+[package]
+name = "machinekit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Read-only parser, inspector, validator and converter for VM machine state (Hyper-V saved state and checkpoints, WHP partition state) for handing a VM between vmms and a user-mode WHP worker"
+readme = "../../README.md"
+publish = false # remove once the name is confirmed free: python names.py --crates machinekit
+
+[dependencies]
+machinekit-core = { path = "../machinekit-core" }
+
+[lints]
+workspace = true
