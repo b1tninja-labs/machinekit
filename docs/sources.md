@@ -19,7 +19,7 @@ nothing was downloaded.
 `openspecs_search` for "virtual machine saved state file", "Hyper-V live migration saved state": no format document
 (`MS-HVRS` is the only hit, see above). `msdocs_search` for `WHvGetVirtualProcessorState`, `WHvSuspendPartitionTime`,
 "virtual processor state type local APIC xsave synic", "Hyper-V checkpoints .vmrs .vmgs .vmcx": no WHP page and no saved-state
-page. **So the WHP documentation and the Hyper-V TLFS are not in `primarysource`**, and the `.vmrs`/`.vmgs`/`.vmcx`
+page. **So on that date the WHP documentation and the Hyper-V TLFS were not in `primarysource`** (both were on 2026-12-23), and the `.vmrs`/`.vmgs`/`.vmcx`
 layouts are in no collection. Asking `primarysource` to admit the WHP Learn pages and the TLFS is a clean improvement for
 every sibling (decision `own.ps`).
 

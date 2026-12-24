@@ -7,8 +7,15 @@
 //!   `sdm` §vol3.22.10.1.2 (search snippet).
 //! - `IA32_SYSENTER_CS` is 32 bits wide in the VMCS (`sdm` §vol3.27.4.1); the others are read and written as 64 bits.
 //!
-//! **Unconfirmed:** every Hyper-V synthetic MSR (`0x4000_0000` to `0x4000_00FF`). The TLFS is not in `primarysource`
-//! and no copy was read for this table; 0x40000021 to 0x40000023 are from memory.
+//! Hyper-V synthetic MSRs, from the Hyper-V Top Level Functional Specification (`tlfs` pages in `primarysource`'s
+//! `msdocs`; `tlfs-6.0b` is Microsoft's 6.0b PDF, read from a local copy, §19 appendix C):
+//!
+//! - `0x40000000`, `0x40000001`: `msdocs:tlfs-hypercall-interface`; `0x40000002`: `msdocs:tlfs-vp-properties`.
+//! - `0x40000020`, `0x40000021`, `0x400000B0` to `0x400000B7`: `msdocs:tlfs-timers`.
+//! - `0x40000022`, `0x40000023`: `tlfs-6.0b` appendix C only.
+//! - `0x40000080` to `0x4000009F`: `msdocs:tlfs-inter-partition-communication` §synic-registers.
+//!
+//! The table does not list every synthetic MSR the specification defines.
 //!
 //! `saved` is this project's choice, not a claim of any specification: it marks state a destination has to be given.
 //! Read-only constants, values the platform derives, and write-only triggers are not saved.
@@ -48,6 +55,35 @@ pub const GS_BASE: u32 = 0xC000_0101;
 pub const KERNEL_GS_BASE: u32 = 0xC000_0102;
 /// Address of `TSC_AUX`.
 pub const TSC_AUX: u32 = 0xC000_0103;
+
+/// Address of `HV_X64_MSR_GUEST_OS_ID`.
+pub const HV_GUEST_OS_ID: u32 = 0x4000_0000;
+/// Address of `HV_X64_MSR_HYPERCALL`.
+pub const HV_HYPERCALL: u32 = 0x4000_0001;
+/// Address of `HV_X64_MSR_VP_INDEX`.
+pub const HV_VP_INDEX: u32 = 0x4000_0002;
+/// Address of `HV_X64_MSR_TIME_REF_COUNT`.
+pub const HV_TIME_REF_COUNT: u32 = 0x4000_0020;
+/// Address of `HV_X64_MSR_REFERENCE_TSC`.
+pub const HV_REFERENCE_TSC: u32 = 0x4000_0021;
+/// Address of `HV_X64_MSR_TSC_FREQUENCY`.
+pub const HV_TSC_FREQUENCY: u32 = 0x4000_0022;
+/// Address of `HV_X64_MSR_APIC_FREQUENCY`.
+pub const HV_APIC_FREQUENCY: u32 = 0x4000_0023;
+/// Address of `HV_X64_MSR_SCONTROL`.
+pub const HV_SCONTROL: u32 = 0x4000_0080;
+/// Address of `HV_X64_MSR_SVERSION`.
+pub const HV_SVERSION: u32 = 0x4000_0081;
+/// Address of `HV_X64_MSR_SIEFP`.
+pub const HV_SIEFP: u32 = 0x4000_0082;
+/// Address of `HV_X64_MSR_SIMP`.
+pub const HV_SIMP: u32 = 0x4000_0083;
+/// Address of `HV_X64_MSR_EOM`.
+pub const HV_EOM: u32 = 0x4000_0084;
+/// Address of `HV_X64_MSR_SINT0`; `SINT1` to `SINT15` follow.
+pub const HV_SINT0: u32 = 0x4000_0090;
+/// Address of `HV_X64_MSR_STIMER0_CONFIG`; each timer is a config and count pair.
+pub const HV_STIMER0_CONFIG: u32 = 0x4000_00B0;
 
 /// Which family of MSR an index belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +140,7 @@ const fn hv(index: u32, name: &'static str, saved: bool) -> MsrInfo {
         width: 64,
         class: MsrClass::HyperV,
         saved,
-        evidence: Evidence::Unconfirmed,
+        evidence: Evidence::Read,
     }
 }
 
@@ -162,18 +198,18 @@ pub const TABLE: &[MsrInfo] = &[
     arch(0x6A8, "ISST_ADDR", true),
     arch(0x6E0, "IA32_TSC_DEADLINE", true),
     arch(0xDA0, "XSS", true),
-    hv(0x4000_0000, "HV_X64_MSR_GUEST_OS_ID", true),
-    hv(0x4000_0001, "HV_X64_MSR_HYPERCALL", true),
-    hv(0x4000_0002, "HV_X64_MSR_VP_INDEX", false),
-    hv(0x4000_0020, "HV_X64_MSR_TIME_REF_COUNT", false),
-    hv(0x4000_0021, "HV_X64_MSR_REFERENCE_TSC", true),
-    hv(0x4000_0022, "HV_X64_MSR_TSC_FREQUENCY", false),
-    hv(0x4000_0023, "HV_X64_MSR_APIC_FREQUENCY", false),
-    hv(0x4000_0080, "HV_X64_MSR_SCONTROL", true),
-    hv(0x4000_0081, "HV_X64_MSR_SVERSION", false),
-    hv(0x4000_0082, "HV_X64_MSR_SIEFP", true),
-    hv(0x4000_0083, "HV_X64_MSR_SIMP", true),
-    hv(0x4000_0084, "HV_X64_MSR_EOM", false),
+    hv(HV_GUEST_OS_ID, "HV_X64_MSR_GUEST_OS_ID", true),
+    hv(HV_HYPERCALL, "HV_X64_MSR_HYPERCALL", true),
+    hv(HV_VP_INDEX, "HV_X64_MSR_VP_INDEX", false),
+    hv(HV_TIME_REF_COUNT, "HV_X64_MSR_TIME_REF_COUNT", false),
+    hv(HV_REFERENCE_TSC, "HV_X64_MSR_REFERENCE_TSC", true),
+    hv(HV_TSC_FREQUENCY, "HV_X64_MSR_TSC_FREQUENCY", false),
+    hv(HV_APIC_FREQUENCY, "HV_X64_MSR_APIC_FREQUENCY", false),
+    hv(HV_SCONTROL, "HV_X64_MSR_SCONTROL", true),
+    hv(HV_SVERSION, "HV_X64_MSR_SVERSION", false),
+    hv(HV_SIEFP, "HV_X64_MSR_SIEFP", true),
+    hv(HV_SIMP, "HV_X64_MSR_SIMP", true),
+    hv(HV_EOM, "HV_X64_MSR_EOM", false),
     hv(0x4000_0090, "HV_X64_MSR_SINT0", true),
     hv(0x4000_0091, "HV_X64_MSR_SINT1", true),
     hv(0x4000_0092, "HV_X64_MSR_SINT2", true),

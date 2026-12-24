@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 machinekit-core = { path = "../machinekit-core" }
+machinekit-model = { path = "../machinekit-model" }
 
 [lints]
 workspace = true

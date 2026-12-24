@@ -24,26 +24,26 @@ Anchor tags: **P** = in `primarysource` (ref given), **L** = a local file on the
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
 | [ok] | x86-64 register file: GPRs, RIP, RFLAGS, segment registers with hidden parts, CR0/2/3/4/8, DR0-3/6/7, GDTR/IDTR/LDTR/TR, EFER | P Intel SDM 325462 vol. 3 §3.2, §2.5, §27.4.1, §20.2.3-20.2.4; AMD APM 24593 §15.5.1, §2.3.1.7 | `machinekit-model` `tests/x64.rs::x64::regs` |
-| [unread] | MSR set: a table of MSR index, name, width, which are architectural, which Hyper-V synthetic (`0x40000000..0x400000FF`), which are saved | P APM 24593 Appendix A; SDM vol. 4 MSR tables; U Hyper-V synthetic MSR numbers (TLFS not read) | `machinekit-model` `tests/msr.rs` |
+| [ok] | MSR set: a table of MSR index, name, width, which are architectural, which Hyper-V synthetic (`0x40000000..0x400000FF`), which are saved | P APM 24593 Appendix A; SDM vol. 4 MSR tables; P `msdocs:tlfs-hypercall-interface`, `tlfs-vp-properties`, `tlfs-timers`, `tlfs-inter-partition-communication`, `tlfs-6.0b§19` (it lists some synthetic MSRs above `0x400000FF`) | `machinekit-model` `tests/msr.rs` |
 | [ok] | XSAVE area: legacy 512 B region, header, component offsets from CPUID leaf 0xD, compacted vs standard form; refuses a size the header contradicts | P Intel SDM vol. 1 §13.2, §13.4, §13.8; AMD APM 24593 §11.5.3 | `machinekit-model` `tests/xsave.rs` |
 | [ok] | Local APIC register page (`0xFEE00000` layout): IRR/ISR/TMR vectors, TPR/PPR, LVTs, timer, ICR | P Intel SDM vol. 3 §13.4, §13.5, §13.8; AMD APM 24593 §16.3-16.5 | `machinekit-model` `tests/lapic.rs` |
-| [open] | The WHP `InterruptControllerState2` blob that carries the APIC page | L `whp-whvgetvirtualprocessorinterruptcontrollerstate2.md`; layout undocumented (`docs/notes-whp-state.md`) | `none: evidence first` |
+| [open] | The WHP `InterruptControllerState2` blob that carries the APIC page | P `msdocs:whp-whvgetvirtualprocessorinterruptcontrollerstate2` (no byte layout given; `docs/notes-whp-state.md`); U layout lead from QEMU `whpx-apic.c` (`docs/reference-survey.md`, second pass) | `none: evidence first` |
 | [ok] | I/O APIC: 24 redirection entries, ID, version, IRR; legacy 8259 pair; 8254 channels; RTC/CMOS bytes | P `x86platform` 82093AA §3, 8259A, 82C54, M48T86, 200-series PCH vol. 2 | `machinekit-model` `tests/chipset.rs` |
-| [open] | SynIC: SCONTROL/SVERSION/SIEFP/SIMP/EOM, SINT0-15, message page, event-flag page; synthetic timer config/count per VP | L TLFS 6.0b; L WHP state types `SynicMessagePage`, `SynicEventFlagPage`, `SynicTimerState` (whp-whvgetvirtualprocessorstate.md) | `synic::state` (to be written) |
-| [open] | Partition-wide Hyper-V state: guest OS id, hypercall page MSR, reference TSC page MSR, partition privileges, hypervisor-version registers | L TLFS 6.0b §2.4, §4.2.2; L whp-whvvirtualprocessordatatypes.md register list | `hv::partition` (to be written) |
-| [open] | VMBus state model: offered channels (relid, interface type and instance GUID), open/closed, ring GPADL handles, GPADL table (id, ranges), monitor pages, connection version | L TLFS; observed behaviour of guest drivers, not an external spec | `vmbus::state` (to be written) |
-| [ok] | A validator that returns every inconsistency found (not the first): e.g. CR0.PG with no CR3 mapping, EFER.LMA without LME, APIC base MSR vs LAPIC enable | P Intel SDM vol. 3 §29.3.1, §2.5, §3.4.5.3, §13.4.3, §13.12.5.1; AMD APM 24593 §15.5.1 | `machinekit-model` `tests/validate.rs` |
+| [ok] | SynIC: SCONTROL/SVERSION/SIEFP/SIMP/EOM, SINT0-15, message page, event-flag page; synthetic timer config/count per VP | P `tlfs-6.0b§11.8`, `§11.10`, `§12.5`; P `msdocs:whp-whvgetvirtualprocessorstate` for `SynicMessagePage`, `SynicEventFlagPage`, `SynicTimerState` (timer blob layout not given) | `machinekit-model` `tests/synic.rs` |
+| [ok] | Partition-wide Hyper-V state: guest OS id, hypercall page MSR, reference TSC page MSR, partition privileges, hypervisor-version registers | P `tlfs-6.0b§2.4`, `§2.6`, `§3.13`, `§4.2`, `§7.8`, `§12.7`; P `msdocs:whp-whvvirtualprocessordatatypes` register list | `machinekit-model` `tests/hv.rs` |
+| [unread] | VMBus state model: offered channels (relid, interface type and instance GUID), open/closed, ring GPADL handles, GPADL table (id, ranges), monitor pages, connection version | As implemented by Linux v6.6 `hyperv.h`, `connection.c` (summarised web read); P `linuxhv:vmbus` (guest side); L TLFS 6.0b §11.10.8 (monitor page); U how the host holds this state | `machinekit-model` `tests/vmbus.rs` |
+| [ok] | A validator that returns every inconsistency found (not the first): e.g. CR0.PG with no CR3 mapping, EFER.LMA without LME, APIC base MSR vs LAPIC enable | P Intel SDM vol. 3 §29.3.1, §2.5, §3.4.5, §13.4.3, §13.12.5.1; AMD APM 24593 §15.5.1 | `machinekit-model` `tests/validate.rs` |
 
 ## M2: WHP mapping (pure, no WHP calls)
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [open] | Register-name table: every `WHV_REGISTER_NAME` x64 code to a model field and back; unknown codes are kept, not dropped | L whp-whvvirtualprocessordatatypes.md; L `WinHvPlatformDefs.h` (SDK 10.0.26100.0) | partial: `machinekit-whp` `regnames::tests` (table, groups, unknown codes kept); mapping to model fields to be written |
-| [ok] | State-type table: `SynicMessagePage 0`, `SynicEventFlagPage 1`, `SynicTimerState 2`, `InterruptControllerState2 0x1000`, `XsaveState 0x1001`, `NestedState 0x1002` with buffer-size discovery (`WHV_E_INSUFFICIENT_BUFFER` returns the size) | L whp-whvgetvirtualprocessorstate.md | `machinekit-whp` `statetypes::tests` |
-| [open] | `plan_import`: from a state, the ordered list of set operations an importer must perform (partition properties before setup; registers; per-VP state; memory map; time resume), refusing properties that cannot be set after `WHvSetupPartition` | L whp-whvsetuppartition.md; L `docs/notes-whp-state.md` | `whp::plan` (to be written) |
-| [open] | Partition properties captured and checked: processor count, feature banks, xsave features, synthetic feature banks, local APIC mode, CPUID result list | L whp-whvpartitionpropertydatatypes.md; L whp-whvgetcapability.md | `whp::props` (to be written) |
-| [ok] | Model of the WHP migration group (`Start`/`Accept`/`Complete`/`Cancel`, the destination calls `WHvSetupPartition` last) as a state machine with the documented error codes, so a driver can be tested without a partition | L whp-whvstartpartitionmigration.md and siblings | `machinekit-whp` `migration_fsm::tests` |
-| [open] | Decision recorded and tested: whether the WHP migration group is usable by two *different* processes of `hvworker` and what it serialises (the pages say it serialises "the partition's state, properties, virtual processors, doorbells, and virtual PCI devices" and says nothing of the format) | L whp-whvstartpartitionmigration.md; `own.live` | `none: needs a live measurement` |
+| [ok] | Register-name table: every `WHV_REGISTER_NAME` x64 code to a model field and back; unknown codes are kept, not dropped | P `msdocs:whp-whvvirtualprocessordatatypes`; L `WinHvPlatformDefs.h` (SDK 10.0.26100.0) | `machinekit-whp` `regmap::tests`, `regnames::tests`; name-to-field correspondence is inferred |
+| [ok] | State-type table: `SynicMessagePage 0`, `SynicEventFlagPage 1`, `SynicTimerState 2`, `InterruptControllerState2 0x1000`, `XsaveState 0x1001`, `NestedState 0x1002` with buffer-size discovery (`WHV_E_INSUFFICIENT_BUFFER` returns the size) | P `msdocs:whp-whvgetvirtualprocessorstate` | `machinekit-whp` `statetypes::tests` |
+| [ok] | `plan_import`: from a state, the ordered list of set operations an importer must perform (partition properties before setup; registers; per-VP state; memory map; time resume), refusing properties that cannot be set after `WHvSetupPartition` | P `msdocs:whp-whvsetuppartition`; L `docs/notes-whp-state.md` | `machinekit-whp` `plan::tests`; the order of operations after setup is this project's, no page states one |
+| [ok] | Partition properties captured and checked: processor count, feature banks, xsave features, synthetic feature banks, local APIC mode, CPUID result list | P `msdocs:whp-whvpartitionpropertydatatypes`, `msdocs:whp-whvgetcapability` | `machinekit-whp` `props::tests` |
+| [ok] | Model of the WHP migration group (`Start`/`Accept`/`Complete`/`Cancel`, the destination calls `WHvSetupPartition` last) as a state machine with the documented error codes, so a driver can be tested without a partition | P `msdocs:whp-whvstartpartitionmigration`, `whp-whvacceptpartitionmigration`, `whp-whvcompletepartitionmigration`, `whp-whvcancelpartitionmigration` | `machinekit-whp` `migration_fsm::tests` |
+| [open] | Decision recorded and tested: whether the WHP migration group is usable by two *different* processes of `hvworker` and what it serialises (the pages say it serialises "the partition's state, properties, virtual processors, doorbells, and virtual PCI devices" and says nothing of the format) | P `msdocs:whp-whvstartpartitionmigration`; `own.live` | `none: needs a live measurement` |
 
 ## M3: memory
 
@@ -52,11 +52,11 @@ Anchor tags: **P** = in `primarysource` (ref given), **L** = a local file on the
 | [ok] | `GuestMemory` trait: read a guest-physical range, report holes; flat-dump and sparse-range implementations | D `docs/architecture.md` §Memory | `machinekit-mem` `flat::tests`, `sparse::tests` |
 | [ok] | Guest-virtual translation: 32-bit/PSE-36, PAE, 4- and 5-level; 4 KiB to 1 GiB pages; NX, U/S, R/W, CR0.WP, reserved bits and Intel/AMD differences; a fault names the level | P Intel SDM 325462 vol. 3 §5.3-5.6; AMD APM 24593 §5.2-5.6 | `machinekit-mem` `translate::tests` |
 | [ok] | Translation matches answers worked out by hand on synthetic table sets in each mode | P as above | `machinekit-mem` `tests/mem.rs::translate_oracle` |
-| [open] | Walk reports the same answer as `WHvTranslateGva` | L whp-whvtranslategva.md; `own.live` | `none: needs a live partition` |
+| [open] | Walk reports the same answer as `WHvTranslateGva` | P `msdocs:whp-whvtranslategva`; `own.live` | `none: needs a live partition` |
 | [ok] | `machinekit mem read/translate` over a flat dump | D `docs/architecture.md` §CLI | `machinekit` `tests/cli.rs::mem` |
 | [open] | `machinekit mem walk` | D `docs/architecture.md` §CLI does not say what it prints | `none: needs a definition` |
 | [open] | Kernel-structure listing (process list, module list) from a Windows guest image using symbols; Linux guest by `System.map`/BTF | `symsrvkit`, `pekit` fit checks; U structure layouts vary by build | `none: designed after M3 translate` |
-| [open] | Live read of a WHP partition's memory (`WHvReadGpaRange`) behind the same trait | L whp-whvreadgparange.md; `own.live` | `none: needs a live partition` |
+| [open] | Live read of a WHP partition's memory (`WHvReadGpaRange`) behind the same trait | P `msdocs:whp-whvreadgparange`; `own.live` | `none: needs a live partition` |
 
 ## M4: VHDX chain and checkpoint tree
 
@@ -72,20 +72,20 @@ Anchor tags: **P** = in `primarysource` (ref given), **L** = a local file on the
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [open] | `diff a b`: field-level, stable ordering, ignores declared volatile fields (time stamps, counters), `--json` | D `docs/architecture.md` §Diff | `diff::fields` (to be written) |
-| [open] | `validate --target <profile>`: the compatibility matrix as data (CPU features, synthetic features, devices, VMBus interfaces, relids, generation, version) | D `docs/compatibility.md` | `compat::matrix` (to be written) |
-| [open] | A refusal always names the first blocker and lists all; a profile that cannot be met is a refusal, never a downgrade | D `docs/compatibility.md` | `compat::refuse` (to be written) |
-| [open] | CPUID/feature comparison between source and target: a guest-visible leaf the target cannot present identically is a blocker | L whp-whvgetcapability.md; L TLFS §2.4 | `compat::cpuid` (to be written) |
-| [open] | VMBus relid and instance-GUID comparison: a target that offers a different set or relid is a blocker unless the guest is told by rescind/offer | L TLFS | `compat::vmbus` (to be written) |
-| [open] | `Msvm_ProcessorSettingData` `LimitProcessorFeatures` and `LimitCPUID` honoured as compatibility inputs | P `msdocs:msvm-processorsettingdata§properties` | `compat::limits` (to be written) |
-| [open] | Cross-vendor refusal (the management docs state migration between processors of different vendors is unsupported) | P `msdocs:msvm-processorsettingdata§properties` | `compat::vendor` (to be written) |
+| [ok] | `diff a b`: field-level, stable ordering, ignores declared volatile fields (time stamps, counters), `--json` | D `docs/architecture.md` §Diff | `machinekit-model` `tests/diff.rs::fields`, `machinekit` `tests/diff.rs` |
+| [ok] | The compatibility matrix as data over caller-supplied source and target profiles (vendor, CPU features, synthetic features, devices, VMBus offers, generation, version); the `validate --target` command is not built | D `docs/compatibility.md` | `machinekit-model` `tests/compat.rs::matrix` |
+| [ok] | A refusal always names the first blocker and lists all; a profile that cannot be met is a refusal, never a downgrade | D `docs/compatibility.md` | `machinekit-model` `tests/compat.rs::refuse` |
+| [unread] | CPUID/feature comparison between source and target: a guest-visible leaf the target cannot present identically is a blocker | P `msdocs:whp-whvgetcapability`; P `tlfs-6.0b§2.4` | `machinekit-model` `tests/compat.rs::cpuid`; that every difference matters is unconfirmed |
+| [unread] | VMBus relid and instance-GUID comparison: a target that offers a different set or relid is a blocker unless the guest is told by rescind/offer | P `linuxhv:hibernation` (a Linux guest matches by class and instance GUID and accepts new relids on re-offer); U for a transfer with no re-offer | `machinekit-model` `tests/compat.rs::vmbus` |
+| [ok] | `Msvm_ProcessorSettingData` `LimitProcessorFeatures` and `LimitCPUID` honoured as compatibility inputs | P `msdocs:msvm-processorsettingdata§properties` | `machinekit-model` `tests/compat.rs::limits`; that a changed setting blocks is this project's rule |
+| [ok] | Cross-vendor refusal (the management docs state migration between processors of different vendors is unsupported) | P `msdocs:msvm-processorsettingdata§properties` | `machinekit-model` `tests/compat.rs::vendor` |
 
 ## M6: hvworker integration
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
 | [open] | The integration note is reviewed by the `hvworker` owner and each of its proposals is accepted, changed or dropped | D `docs/hvworker-integration.md` | `none: a review, recorded here` |
-| [open] | Export from a quiesced `hvworker` guest (VPs stopped, partition time suspended) into `mkstate`, registers + MSRs + xsave + LAPIC + SynIC + memory ranges + device state | L whp-whvsuspendpartitiontime.md; D `docs/hvworker-integration.md` | `none: needs hvworker M6 and a live run` |
+| [open] | Export from a quiesced `hvworker` guest (VPs stopped, partition time suspended) into `mkstate`, registers + MSRs + xsave + LAPIC + SynIC + memory ranges + device state | P `msdocs:whp-whvsuspendpartitiontime`; D `docs/hvworker-integration.md` | `none: needs hvworker M6 and a live run` |
 | [open] | Import into a fresh `hvworker` partition and resume; test guests continue where they stopped | D `docs/hvworker-integration.md` | `none: needs a live run` |
 | [open] | The device state `hvworker` holds (virtio queues, VMBus channels, IC engine state) is captured by a trait each device implements, versioned per device | D `docs/hvworker-integration.md` | `none: lives in hvworker` |
 
@@ -108,14 +108,14 @@ through the core model in `machinekit-model` or the `convert` crate. A family's 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
 | [open] | `machinekit-core`: `Limits`, byte cursor, errors, `mkstate` container; no family code, no dependency | D `docs/architecture.md` | `core::tests` (to be written) |
-| [open] | `machinekit-whp`: WHP partition state (registers, the six x64 state blobs, properties, migration state machine), pure | L `docs/notes-whp-state.md` | `whp::tests` (to be written) |
+| [open] | `machinekit-whp`: WHP partition state (registers, the six x64 state blobs, properties, migration state machine), pure | P `msdocs:whp-*`; L `docs/notes-whp-state.md` | `whp::tests` (to be written) |
 | [open] | `machinekit-hyperv-vmrs`: Hyper-V saved state via the dump-provider route; the adapter calling `vmsavedstatedump.dll` is `unsafe` and lives **outside** this workspace in its own package, behind a trait the workspace defines | L SDK headers; D `docs/reference-survey.md` | `none: needs own.lab (the owner supplies the file)` |
 | [open] | `machinekit-xen`: Xen HVM save records (`hvm_save_header`, CPU, PIC, IOAPIC, LAPIC, LAPIC regs, PIT, RTC, HPET, …) | U Xen public headers and migration-stream spec, cite only (`own.refs`) | `xen::tests` (to be written) |
 | [open] | `machinekit-qemu`: QEMU VMState stream (sections, version ids, subsections) | U QEMU migration docs, cite only (`own.refs`) | `qemu::tests` (to be written) |
-| [open] | `machinekit-kvm`: KVM state structs (`KVM_GET_REGS/SREGS/LAPIC/IRQCHIP/PIT2/XSAVE/MSRS…`) | U Linux `api.rst`, cite only (`own.refs`) | `kvm::tests` (to be written) |
+| [open] | `machinekit-kvm`: KVM state structs (`KVM_GET_REGS/SREGS/LAPIC/IRQCHIP/PIT2/XSAVE/MSRS…`) | P `linuxdoc:virt/kvm/api`, `linuxdoc:arch/x86/include/uapi/asm/kvm.h` (v6.6), as implemented by, cite only (`own.refs`) | `kvm::tests` (to be written) |
 | [open] | `machinekit-mem`, `machinekit-chain`: as in `docs/architecture.md` (memory formats; VHDX chain) | D `docs/architecture.md` | `none: see M3, M4` |
 | [open] | `machinekit-cli` selects families with Cargo features (`whp`, `hyperv-vmrs`, `xen`, `qemu`, `kvm`, `mem`, `chain`; default: `whp`, `mem`, `chain`); a family not compiled in is reported by name, not as a parse error | D `docs/architecture.md` | `cli::features` (to be written) |
-| [open] | A dependency check: no family crate depends on another family crate (a test over `cargo metadata`) | D `docs/architecture.md` | `layout::no_cross_family` (to be written) |
+| [ok] | A dependency check: no family crate depends on another family crate (a test over the crate manifests) | D `docs/architecture.md` | `machinekit-whp` `tests/layout.rs::no_cross_family` |
 | [open] | hvworker depends only on `machinekit-core` and `machinekit-whp` (and, for export, a sink); nothing else is pulled in | D `docs/hvworker-integration.md` | `none: lives in hvworker` |
 
 ## Owner decisions
@@ -126,7 +126,7 @@ behaviour unsafe.
 | Status | Decision | Default until answered |
 |---|---|---|
 | [open] | `own.ghidra`: may a session analyse the saved-state code paths in `vmwp`, `vmms` and `vid` in the existing Ghidra project `hyperv` (read-only, already analysed with symbols), and may a session import further binaries? | No. M7 does not start. M0 to M6 are unaffected. |
-| [answered 2026-12-23] | `own.sdm`: the Intel SDM, AMD APM and chipset datasheets are not in `primarysource`. May the owner supply them, or are architectural claims to stay tagged U? | Moot: these documents are now in `primarysource`; architectural rows cite them. The TLFS is still not there. |
+| [answered 2026-12-23] | `own.sdm`: the Intel SDM, AMD APM and chipset datasheets are not in `primarysource`. May the owner supply them, or are architectural claims to stay tagged U? | Moot: these documents are now in `primarysource`; architectural rows cite them. The TLFS followed (`hvspec`, `tlfs-6.0b`). |
 | [open] | `own.live`: may a session read a live WHP partition (a partition `hvworker` created for the purpose, never an existing VM)? | No live access. |
 | [answered 2026-12-20] | `own.lab`: will the owner produce a saved-state file of a throwaway VM, created and saved by the owner, for analysis? | **Approved in principle** (the owner's reply, 2026-12-20): the OWNER creates and saves the throwaway VM and supplies the file path. No session creates, saves, resumes or touches a VM. The file stays outside every repository. |
 | [open] | `own.format`: the interchange format is machinekit's own (`mkstate`), versioned by this project. Accepted, or should hvworker's own snapshot format lead and machinekit follow? | `mkstate`, with hvworker as the first producer. |
@@ -134,6 +134,6 @@ behaviour unsafe.
 | [open] | `own.publish`: stay `publish = false`; crate name `machinekit` is free on crates.io (checked 2026-12-20, not reserved). | Unpublished. |
 | [open] | `own.pybind`: a Python binding later, as for the other kits? | None. |
 | [open] | `own.hvrepo`: where do the export/import hooks live: in `hvworker` (a `hvworker-state` crate) or here behind a trait? | In `hvworker`, behind the trait this project defines. |
-| [answered 2026-12-20] | `own.ps`: ask `primarysource` to admit the WHP Learn pages and the Hyper-V TLFS so rows can cite P instead of L? | **Approved in principle** (the owner's reply, 2026-12-20): admit TLFS, WHP and dump-provider pages to `primarysource`. This project does not edit `primarysource`; the request is `docs/primarysource-request.md`. |
+| [answered 2026-12-20] | `own.ps`: ask `primarysource` to admit the WHP Learn pages and the Hyper-V TLFS so rows can cite P instead of L? | **Approved in principle** (the owner's reply, 2026-12-20): admit TLFS, WHP and dump-provider pages to `primarysource`. This project does not edit `primarysource`; the request is `docs/primarysource-request.md`. As of 2026-12-23 the TLFS and WHP pages are served; the dump-provider pages are not. |
 | [answered 2026-12-20] | `own.refs`: open-source layouts (Xen HVM save records, KVM `api.rst`, QEMU VMState) as tagged 'as implemented by' sources for M1 in place of the SDM, and dissect.hypervisor as a design reference only (licence unconfirmed)? | **Approved** (the owner's reply, 2026-12-20): M1 may cite Xen, KVM and QEMU layouts as 'as implemented by' sources; cite only, no clone, no download. |
 | [answered 2026-12-20] | `own.crates`: structure by family: one crate (and where useful an optional Cargo feature) per machine format or snapshot family, so each is usable alone and hvworker pulls only what it needs. | **Decided** (the owner's reply, 2026-12-20): see `docs/architecture.md`. |

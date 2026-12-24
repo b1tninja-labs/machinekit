@@ -10,7 +10,7 @@
 //!   descriptor tables, `RIP` and `RFLAGS`.
 //! - `sdm` §vol3.2.5 (`CR3` reserved bits and `LAM`, `CR8` as `TPR[7:4]`, `CR4.PCIDE`, `CR4.CET`).
 //! - `sdm` §vol3.20.2.3 and §vol3.20.2.4 (`DR6`, `DR7`).
-//! - `sdm` §vol3.4.5.3 (registers and MSRs that hold linear addresses), §vol3.3.4.4 (`FS`/`GS` bases are MSRs).
+//! - `sdm` §vol3.4.5 (registers and MSRs that hold linear addresses), §vol3.3.4.4 (`FS`/`GS` bases are MSRs).
 //! - `sdm` §vol3.13.12.5.1 (x2APIC without the global enable is invalid), §vol3.13.4.3 (global and software enable).
 //!
 //! Not checked: anything that needs the guest's memory contents (page tables, descriptor tables), features the

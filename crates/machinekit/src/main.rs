@@ -1,8 +1,9 @@
 //! Command-line entry point for `machinekit`.
 //!
 //! Exit status: 0 ok, 1 the file is corrupt or past a limit, or the guest address has no translation or is not in
-//! the dump, 2 usage error or unreadable input.
+//! the dump, 2 usage error or unreadable input. `diff` differs: 1 is differences, and a corrupt file is 2.
 
+mod diff;
 mod mem;
 
 use std::ffi::OsString;
@@ -15,6 +16,7 @@ use machinekit_core::Limits;
 use machinekit_core::container::{Container, crc32c, section_name};
 
 const USAGE: &str = "usage: machinekit inspect <file>
+       machinekit diff <a> <b> [--json] [--all]
        machinekit mem read <file> <gpa> <len> [--base <gpa>]
        machinekit mem translate <file> <cr3> <gva> [--base <gpa>] [--mode 4level|5level|pae|32bit]
            [--maxphys <32-52>] [--vendor intel|amd] [--write] [--user] [--execute]
@@ -91,6 +93,10 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     ExitCode::from(match args.as_slice() {
         [command, path] if command == "inspect" => inspect(Path::new(path)),
+        [command, rest @ ..] if command == "diff" => diff::run(rest).unwrap_or_else(|| {
+            eprintln!("{USAGE}");
+            2
+        }),
         [command, rest @ ..] if command == "mem" => mem::run(rest).unwrap_or_else(|| {
             eprintln!("{USAGE}");
             2

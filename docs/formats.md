@@ -75,4 +75,28 @@ Proposed layout, to be fixed by the M0 rows and then versioned:
 - Parsers refuse: a section outside the file, overlapping sections, a count or length past `Limits`, a required unknown
   section, a CRC mismatch. They skip unknown optional sections and preserve them on conversion.
 
+### Sections this project writes (`machinekit_model::codec`)
+
+| id | Body | Payload version |
+|---|---|---|
+| 3 | per-VP register files | 1 |
+| 4 | per-VP state blobs | 1 |
+| 5 | per-VP MSR lists | 1 |
+
+These three are written with the required flag, and a reader refuses one without it, or with another payload version.
+A section with no record is not written. Every other section is kept as bytes, with its flag, and written again.
+
+Each body is `u16` payload version, `u16` zero, `u32` record count, then the records, with nothing after the last.
+Zero fields are checked.
+
+- Section 3 record (472 bytes): `u32` VP index, `u32` zero; `u64` RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8 to R15, RIP,
+  RFLAGS; eight segments ES, CS, SS, DS, FS, GS, LDTR, TR, each `u16` selector, `u16` zero, `u32` access rights in the
+  VMX form (reserved bits zero), `u64` base, `u32` limit, `u32` zero; GDTR then IDTR, each `u64` base, `u16` limit and
+  six zero bytes; `u64` CR0, CR2, CR3, CR4, CR8, DR0 to DR3, DR6, DR7, EFER.
+- Section 4 record: `u32` VP index, `u32` kind, `u64` length, then the bytes. Records ascend by (VP, kind). Kind 1 is
+  the 4096-byte xAPIC register page; kind 2 is an XSAVE area, stored unchecked because checking it needs CPUID data.
+  These kind numbers are this project's, not WHP's state type numbers. Other kinds are kept.
+- Section 5 record: `u32` VP index, `u32` count, then per MSR `u32` index, `u32` zero, `u64` value. Order and repeated
+  indices are kept. Records of sections 3 and 5 ascend by VP index.
+
 The name and shape are a decision for the owner (`own.format`); until then `mkstate` is a working name.
