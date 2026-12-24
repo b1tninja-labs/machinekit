@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Read-only parser, inspector, validator and converter for VM machine state (Hyper-V saved state and checkpoints, WHP partition state) for handing a VM between vmms and a user-mode WHP worker"
+description = "Parse, inspect, validate, diff and convert VM machine state (saved states, snapshots, suspend/resume images) across hypervisors"
 readme = "../../README.md"
 publish = false # remove once the name is confirmed free: python names.py --crates machinekit
 

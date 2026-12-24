@@ -115,6 +115,7 @@ through the core model in `machinekit-model` or the `convert` crate. A family's 
 | [open] | `machinekit-kvm`: KVM state structs (`KVM_GET_REGS/SREGS/LAPIC/IRQCHIP/PIT2/XSAVE/MSRS…`) | P `linuxdoc:virt/kvm/api`, `linuxdoc:arch/x86/include/uapi/asm/kvm.h` (v6.6), as implemented by, cite only (`own.refs`) | `kvm::tests` (to be written) |
 | [open] | `machinekit-mem`, `machinekit-chain`: as in `docs/architecture.md` (memory formats; VHDX chain) | D `docs/architecture.md` | `none: see M3, M4` |
 | [open] | `machinekit-cli` selects families with Cargo features (`whp`, `hyperv-vmrs`, `xen`, `qemu`, `kvm`, `mem`, `chain`; default: `whp`, `mem`, `chain`); a family not compiled in is reported by name, not as a parse error | D `docs/architecture.md` | `cli::features` (to be written) |
+| [open] | `machinekit-convert`: convert state between families through the neutral model, reporting every field the target cannot hold; nothing is dropped silently | D `docs/architecture.md`; `own.general` | `none: needs two family readers` |
 | [ok] | A dependency check: no family crate depends on another family crate (a test over the crate manifests) | D `docs/architecture.md` | `machinekit-whp` `tests/layout.rs::no_cross_family` |
 | [open] | hvworker depends only on `machinekit-core` and `machinekit-whp` (and, for export, a sink); nothing else is pulled in | D `docs/hvworker-integration.md` | `none: lives in hvworker` |
 
@@ -125,6 +126,7 @@ behaviour unsafe.
 
 | Status | Decision | Default until answered |
 |---|---|---|
+| [answered 2026-12-24] | `own.general`: is machinekit a general VM-state tool, or a feature of one monitor? | **General** (the owner's decision, 2026-12-24): a standalone tool for several hypervisors and snapshot formats, potentially migrating machine state between them; not folded into the monitor. The Hyper-V to WHP hand-off is one use. `own.publish` is unaffected and still open. |
 | [open] | `own.ghidra`: may a session analyse the saved-state code paths in `vmwp`, `vmms` and `vid` in the existing Ghidra project `hyperv` (read-only, already analysed with symbols), and may a session import further binaries? | No. M7 does not start. M0 to M6 are unaffected. |
 | [answered 2026-12-23] | `own.sdm`: the Intel SDM, AMD APM and chipset datasheets are not in `primarysource`. May the owner supply them, or are architectural claims to stay tagged U? | Moot: these documents are now in `primarysource`; architectural rows cite them. The TLFS followed (`hvspec`, `tlfs-6.0b`). |
 | [open] | `own.live`: may a session read a live WHP partition (a partition `hvworker` created for the purpose, never an existing VM)? | No live access. |

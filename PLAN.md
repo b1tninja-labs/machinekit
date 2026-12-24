@@ -1,17 +1,21 @@
 # machinekit: parse, inspect, validate, diff and convert VM machine state
 
-Status: **scaffolded 2026-12-20 at the owner's instruction; nothing implemented.** `ROADMAP.md` holds the obligation matrix and
+Status: **scaffolded 2026-12-20; the model, the `mkstate` container and part of the CLI are built (2026-12-24). No
+hypervisor's own format is read yet.** `ROADMAP.md` holds the obligation matrix and
 the owner decisions, `docs/sources.md` says what was read and how, `docs/architecture.md` the crate map,
 `docs/formats.md` what is known about each file and state blob, `docs/compatibility.md` the migration matrix, and
 `docs/hvworker-integration.md` how `hvworker` would export and import state.
 
 ## The idea
 
-The owner runs two hosts for the same kind of guest: Hyper-V's own `vmms` / `vmwp` worker, and `hvworker`
-(a separate project), a user-mode monitor on the Windows Hypervisor Platform (WHP) that emulates the host side of
-Hyper-V's guest interfaces (VMBus, integration services, synthetic devices). The wish is to **hand a VM from one to the
-other** (suspend or save in one, resume in the other, and back), and to have tooling that tells, before anything is
-resumed, what the saved machine contains and whether the other side can take it.
+`machinekit` is a **general tool for VM machine state** (owner decision `own.general`, 2026-12-24). It targets several
+hypervisors and snapshot formats (Hyper-V, WHP, Xen, QEMU, KVM, memory dumps) and, where it can be done honestly,
+migrating a machine's state between them. It stands alone and is not part of any one monitor.
+
+The hand-off that started it is one use: the owner runs two hosts for the same kind of guest, Hyper-V's own `vmms` /
+`vmwp` worker and `hvworker` (a separate project), a user-mode monitor on the Windows Hypervisor Platform (WHP). The
+wish there is to suspend in one and resume in the other, and to be told before anything is resumed what the saved
+machine contains and whether the other side can take it. The same questions apply to any pair of hypervisors.
 
 `machinekit` is a Rust library and a CLI, read-only by construction:
 
@@ -44,6 +48,8 @@ WHP state structures, x86 architectural state, memory forensics over a raw dump,
 row claims it works.
 
 ## The hand-off, in one sentence each
+
+The first pair worked through. Other pairs go through the same neutral model (`docs/architecture.md`).
 
 - **Hyper-V to hvworker.** Needs a parse of Microsoft's saved state (Tier B), a translation to what WHP accepts
   (`WHvSetVirtualProcessorRegisters`, `WHvSetVirtualProcessorState`, `WHvMapGpaRange` with the memory pages) and a way for
