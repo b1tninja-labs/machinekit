@@ -95,5 +95,5 @@ and that read is by `hvworker`, not by `machinekit`.
 | `vhdkit` | VHDX/AVHDX reader and chain. Reuse by path dependency, after a line in `ROADMAP.md` (row `chain.vhdkit`). |
 | `hvworker` | The consumer and producer of WHP-side state. Read-only reference here; the integration note is a proposal for that repository. |
 | `hyperward`, `hyperward-rs` | Control plane. `machinekit` could supply the `IsSaved` / checkpoint-tree view later; no dependency now. |
-| `symkit`, `pekit` | Kernel-structure listing (M3) needs symbols and PE headers of the guest kernel. Possible later use; no dependency now. |
+| `symsrvkit`, `pekit` | Kernel-structure listing (M3) needs symbols and PE headers of the guest kernel. Possible later use; no dependency now. |
 | `jsoncore` | Probably the JSON for the CLI's `--json`; to be checked by a fit-check row, not assumed. |

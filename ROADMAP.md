@@ -52,7 +52,7 @@ Anchor tags: **P** = in `primarysource` (ref given), **L** = a local file on the
 | [unread] | Guest-virtual translation: 4-level and 5-level long mode, PAE, 32-bit, 4 KiB/2 MiB/1 GiB pages, NX, user/supervisor, with a page-fault result naming the level | U SDM vol. 3 §4 (`own.sdm`) | `machinekit-mem` `translate::tests` |
 | [open] | Walk reports the same answer as `WHvTranslateGva` on a synthetic table set (oracle is a hand-built table, not the platform) | L whp-whvtranslategva.md | `mem::translate_oracle` (to be written) |
 | [open] | `machinekit mem read/translate/walk` over a file | D `docs/architecture.md` §CLI | `cli::mem` (to be written) |
-| [open] | Kernel-structure listing (process list, module list) from a Windows guest image using symbols; Linux guest by `System.map`/BTF | `symkit`, `pekit` fit checks; U structure layouts vary by build | `none: designed after M3 translate` |
+| [open] | Kernel-structure listing (process list, module list) from a Windows guest image using symbols; Linux guest by `System.map`/BTF | `symsrvkit`, `pekit` fit checks; U structure layouts vary by build | `none: designed after M3 translate` |
 | [open] | Live read of a WHP partition's memory (`WHvReadGpaRange`) behind the same trait | L whp-whvreadgparange.md; `own.live` | `none: needs a live partition` |
 
 ## M4: VHDX chain and checkpoint tree
