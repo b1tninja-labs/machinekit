@@ -10,6 +10,63 @@ search result or a page listing but **not read**: treat as a lead, verify before
 not read; no code from any candidate is to be copied or vendored before its licence is read (`AGENTS.md`: a dependency needs a
 reason in the commit message).
 
+## Second pass, 2026-12-23: what the new `primarysource` collections changed
+
+`primarysource` gained `hvspec` (TLFS 6.0b), `intel`, `amd`, `x86platform`, `smbios`, `linuxsrc`, `linuxdoc`, `linuxhv`,
+`qemusrc`, `qemuspecs` and `sdkheaders`, and `msdocs` now serves the WHP pages. Four research passes read them. **Where this
+section disagrees with a later one, this section is right.** Nothing here moves a `ROADMAP.md` row by itself.
+
+### Now citable (P)
+
+`sdm` = Intel 325462 v093; `apm-2` = AMD 24593 rev 3.46; `tlfs-6.0b` is Feb 2020. TLFS tables extract badly: check bit
+layouts against the PDF.
+
+| Rows | Refs (opening or relevant part read) |
+|---|---|
+| Register file | `sdm§vol1.3.4`, `§vol3.2.4`, `§vol3.2.5`, `§vol3.3.4.3`, `§vol3.20.2.3`, `§vol3.20.2.4`; `apm-2§vol2.3.1.7` (EFER) |
+| MSR table | `sdm§vol4.msr.IA32_EFER`; `apm-2§vol2.A.1`; `tlfs-6.0b§19` |
+| XSAVE, CPUID 0xD | `sdm§vol1.13.2`, `§13.4.1` to `§13.4.3`, `§vol1.CPUID.0DH.00H`; `apm-2§vol2.11.5.3` |
+| Local APIC | `sdm§vol3.13.4.1`, `§13.4.3`, `§13.5.1`, `§13.12.5.1`; `apm-2§vol2.16.3.2`, `§vol2.16.5` |
+| I/O APIC, PIC, PIT, RTC, HPET | `ioapic-82093aa` §3.2; `8259a`; `82c54`; `m48t86` (stand-in: no MC146818 sheet found); `pch-200-vol2§25.1.2`, `§29.1.15` (ELCR), `§30.1` (its index 0Ch/0Bh text is wrong: use `m48t86`); `hpet-1.0a§2.3.1` |
+| Paging and validation | `sdm§vol3.5.1.1`, `§5.3` to `§5.6`, `§12.8.5`, `§3.4.5`; `apm-2§vol2.5`, `§15.5.1` (illegal states). `sdm§vol3.29.3.1.1` is VM-entry checks, not bare architecture |
+| SMBIOS, MP, e820 | `dsp0134§5.2`, `§6.1.2` (SMBIOS 3.10.0); `mp-spec-1.4§4`; `uefi:acpi-6.6§15`, `§15.1`; `multiboot:multiboot§3.3` |
+| SynIC, synthetic timers | `tlfs-6.0b§11.8`, `§11.10`, `§12.5` |
+| Partition-wide Hyper-V state | `tlfs-6.0b§2.4`, `§2.6`, `§3.13`, `§4.2`, `§7.8`, `§12.7` |
+| M2 and M3 WHP rows | `msdocs:whp-*`: register names (`whp-whvvirtualprocessordatatypes`), state types, `whvsetuppartition`, partition properties, `whvgetcapability`, migration start/accept, `whvtranslategva`, `whvreadgparange`, `whvsuspendpartitiontime` |
+| Guest side of VMBus | `linuxhv:hibernation`, `linuxhv:vmbus` |
+| KVM structs and API | `linuxdoc:arch/x86/include/uapi/asm/kvm.h@ffc253263a13`, `linuxdoc:virt/kvm/api@ffc253263a13` (v6.6) |
+| ELF notes, vmcoreinfo | `elf:gabi§5.pheader.note-section`, `linuxdoc:admin-guide/kdump/vmcoreinfo@ffc253263a13`, `qemuspecs:vmcoreinfo` |
+
+### Findings that change the plan
+
+- **`InterruptControllerState2` has a layout lead.** QEMU v11.2.0 `target/i386/whpx/whpx-apic.c` writes it as an APIC
+  register page: 256 slots of 16 bytes (a `u32` then padding), slot = APIC offset / 0x10 (ID 0x2, ISR 0x10, TMR 0x18,
+  IRR 0x20, ICR 0x30, LVT from 0x32, initial count 0x38, divide 0x3E). The `mshv-bindings` crate has a different, flat `u32`
+  struct (`hv_local_interrupt_controller_state`) for the Linux root interface: do not assume they are the same bytes. Both
+  are **W** (summarised fetch of an unpinned or unimported file); confirm against an `hvworker` capture.
+- **WHP register codes differ from TLFS register codes** (RAX is 0 in WHP, 0x00020000 in the TLFS). Keep two tables.
+- **Synthetic MSRs exceed `0x40000000..0x400000FF`** (`tlfs-6.0b§19` also lists 0x40000100 and up and 0x40001080 and up).
+- **No STIMER registers were seen in the WHP x64 register enum**; timers go through `SynicTimerState`, whose layout the page
+  does not give. Linux `hvhdk.h` has `hv_synthetic_timers_state` (four timers: config, count, adjustment, expiry), **W**.
+- **Changed VMBus relids are normal for a Linux guest that hibernates**: it matches devices by class and instance GUID. This
+  says nothing about moving live memory, where nothing re-offers.
+- **QEMU's `vmbus.c` VMState** lists what a host side saves per channel: version, GPADL list with frame numbers, ring GPADL and
+  send offset, offer and channel state, queued messages (**W**). It is the best field list found for the M1 VMBus row.
+- **WHPX import order** (`whpx-all.c`): partition properties, `WHvSetupPartition`, memory; then TSC, XCR0, XSAVE, the bulk
+  register set, APIC base, interrupt-controller state. No SynIC or timer restore was seen there.
+- **x86 ELF dump notes** are in QEMU `target/i386/arch_dump.c` (`CORE` NT_PRSTATUS plus a `QEMU` CPU-state note), **W**.
+- **Xen headers** are MIT: `public/arch-x86/hvm/save.h`, magic `0x54381286`, version 1, typed records (CPU 2, PIC 3, IOAPIC 4,
+  LAPIC 5, LAPIC regs 6, PIT 10, RTC 11, Viridian 15 and 17, XSAVE 16, MSR 20), **W**.
+
+### Still missing
+
+- The VM Saved State Dump Provider pages and the VMBus kernel-mode client library pages are not in `msdocs`.
+- `sdkheaders` refuses until the owner accepts Microsoft's terms (`PRIMARYSOURCE_SDKHEADERS_ACCEPT_TERMS`); it was not set.
+- `linuxsrc` imports no `include/hyperv` or `drivers/hv`; `qemusrc` imports no migration, APIC, VMBus or WHPX file, and
+  `qemuspecs` has no migration document. Those rows stay **W** until the paths are added.
+- VMBus host protocol and GPADL table: not in the TLFS. Windows kernel structure layouts: still U.
+- `.vmrs`, `.vmgs`, `.vmcx` byte layouts: nothing new. M7 layout rows stay G.
+
 ## 0. The headline finding
 
 **Microsoft ships a documented API that reads a `.vmrs` saved state: the VM Saved State Dump Provider.** It is the supported
@@ -64,7 +121,7 @@ export), `virtio`, `uefi` (ACPI, E820, SMBIOS, MADT), `elf`, `sysvabi`, `man`, `
 | vhost-user "Migrating back-end state", "Suspended device state" | `virtio:vhost-user#migrating-back-end-state` | documented suspend/migrate phases of a device back end | M6 |
 | `msdocs:msvm-virtualsystemmanagementservice§methods` (`ExportSystemDefinition`: "exports a virtual machine, or a snapshot of a virtual machine, to a file") | same | the documented *planned system* export; whether it carries machine state is **not stated**: read the method page | M4 configuration index; may give a documented configuration serialisation |
 
-**Absent from `primarysource` (checked):** the TLFS, the WHP Learn pages, VM dump provider pages, Intel SDM, AMD APM, chipset
+**Absent from `primarysource` on 2026-12-20 (much of this has since been added; see the second pass):** the TLFS, the WHP Learn pages, VM dump provider pages, Intel SDM, AMD APM, chipset
 datasheets, SMBIOS (DMTF), Linux KVM/mshv API text, QEMU/Xen/Firecracker/Cloud Hypervisor docs, Windows crash-dump layouts,
 LiME. No `openspecs` document describes Hyper-V saved state, live migration payloads or VMBus (only MS-HVRS touches saved state).
 The `msdocs` collection has the management WMI classes but no Hyper-V API reference (the dump provider is under
