@@ -1,6 +1,9 @@
 //! Command-line entry point for `machinekit`.
 //!
-//! Exit status: 0 ok, 1 the file is corrupt or past a limit, 2 usage error or unreadable input.
+//! Exit status: 0 ok, 1 the file is corrupt or past a limit, or the guest address has no translation or is not in
+//! the dump, 2 usage error or unreadable input.
+
+mod mem;
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -11,7 +14,11 @@ use std::process::ExitCode;
 use machinekit_core::Limits;
 use machinekit_core::container::{Container, crc32c, section_name};
 
-const USAGE: &str = "usage: machinekit inspect <file>";
+const USAGE: &str = "usage: machinekit inspect <file>
+       machinekit mem read <file> <gpa> <len> [--base <gpa>]
+       machinekit mem translate <file> <cr3> <gva> [--base <gpa>] [--mode 4level|5level|pae|32bit]
+           [--maxphys <32-52>] [--vendor intel|amd] [--write] [--user] [--execute]
+           [--no-nxe] [--no-wp] [--no-pse] [--no-gbyte]";
 
 /// Reads a regular file no larger than one allocation may be.
 fn read_bounded(path: &Path, limits: &Limits) -> io::Result<Vec<u8>> {
@@ -84,6 +91,10 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     ExitCode::from(match args.as_slice() {
         [command, path] if command == "inspect" => inspect(Path::new(path)),
+        [command, rest @ ..] if command == "mem" => mem::run(rest).unwrap_or_else(|| {
+            eprintln!("{USAGE}");
+            2
+        }),
         _ => {
             eprintln!("{USAGE}");
             2

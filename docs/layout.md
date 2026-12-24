@@ -11,4 +11,4 @@ directory under `crates/`.
 
 ## Crates
 
-Only `crates/machinekit` exists. The per-family crates in `docs/architecture.md` (one crate per format family, `own.crates`) are created when their first `ROADMAP.md` row lands, not before.
+`crates/machinekit` (the CLI), `-core`, `-model`, `-whp` and `-mem` exist. The other per-family crates in `docs/architecture.md` (one crate per format family, `own.crates`) are created when their first `ROADMAP.md` row lands, not before.

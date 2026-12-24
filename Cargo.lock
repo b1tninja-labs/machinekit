@@ -7,6 +7,7 @@ name = "machinekit"
 version = "0.1.0"
 dependencies = [
  "machinekit-core",
+ "machinekit-mem",
 ]
 
 [[package]]
@@ -15,6 +16,13 @@ version = "0.1.0"
 
 [[package]]
 name = "machinekit-mem"
+version = "0.1.0"
+dependencies = [
+ "machinekit-core",
+]
+
+[[package]]
+name = "machinekit-model"
 version = "0.1.0"
 dependencies = [
  "machinekit-core",

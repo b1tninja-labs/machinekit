@@ -37,7 +37,7 @@ every sibling (decision `own.ps`).
 
 - The contents of any Hyper-V VM, configuration, checkpoint or saved state on this host. The host's data directories were
   not listed or opened.
-- Microsoft's Intel SDM / AMD APM equivalents: not available; architectural rows stay U (`own.sdm`).
+- Intel SDM, AMD APM and x86 chipset datasheets: not available on 2026-12-20; in `primarysource` (`intel`, `amd`, `x86platform`) on 2026-12-23, and `machinekit-model` and `machinekit-mem` cite them.
 - Any Ghidra program: the project `hyperv` is reported to hold `vmwp`, `vmms` and `vid` with symbols.
   Using it for the saved-state paths is `own.ghidra` and is not started.
 

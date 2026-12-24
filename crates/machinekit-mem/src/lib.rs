@@ -10,5 +10,5 @@ pub use memory::{GuestMemory, Hole};
 pub use sparse::SparseMemory;
 pub use translate::{
     Access, FaultReason, Level, Mapping, PageFault, Paging, PagingMode, Step, TranslateError,
-    translate,
+    Vendor, translate, translate_traced,
 };

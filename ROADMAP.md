@@ -12,7 +12,7 @@ Anchor tags: **P** = in `primarysource` (ref given), **L** = a local file on the
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [open] | Every reader takes a `Limits` (bytes, counts, depth, total allocation) and fails with a named error rather than allocating past it | D `docs/architecture.md` §Bounds | `limits::tests` (to be written) |
+| [open] | Every reader takes a `Limits` (bytes, counts, depth, total allocation) and fails with a named error rather than allocating past it | D `docs/architecture.md` §Bounds | partial: `machinekit-core` `limits::tests` cover the `mkstate` reader; other crates do not use `Budget` yet |
 | [ok] | A byte cursor that never panics on any input and reports offset and field name in every error | D `docs/architecture.md` §Bounds | `cursor::never_panics_and_names_the_field` |
 | [ok] | `mkstate` container: magic, version, section table, per-section CRC-32C, little-endian, sections addressed by id | D `docs/formats.md` §mkstate | `container::roundtrip` |
 | [ok] | The container parser refuses truncation, overlapping sections, section counts past the limit, unknown *required* sections; skips unknown *optional* ones | D `docs/formats.md` §mkstate | `container::hostile` |
@@ -23,15 +23,16 @@ Anchor tags: **P** = in `primarysource` (ref given), **L** = a local file on the
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [open] | x86-64 register file: GPRs, RIP, RFLAGS, segment registers with hidden parts, CR0/2/3/4/8, DR0-3/6/7, GDTR/IDTR/LDTR/TR, EFER | U Intel SDM / AMD APM (not in primarysource; `own.sdm`) | `x64::regs` (to be written) |
-| [open] | MSR set: a table of MSR index, name, width, which are architectural, which Hyper-V synthetic (`0x40000000..0x400000FF`), which are saved | L TLFS 6.0b MSR tables; `docs/formats.md` §MSRs | `msr::table` (to be written) |
-| [open] | XSAVE area: legacy 512 B region, header, component offsets from CPUID leaf 0xD, compacted vs standard form; refuses a size the header contradicts | U Intel SDM vol. 1 §13 (not from the SDK headers) | `xsave::layout` (to be written) |
-| [open] | Local APIC register page (`0xFEE00000` layout) and the WHP `InterruptControllerState2` blob it comes in; IRR/ISR/TMR vectors, TPR/PPR, LVTs, timer, ICR | L `whp-whvgetvirtualprocessorinterruptcontrollerstate2.md` says the blob is the "standard external state format"; the layout of that blob is **not** in the page: `[G]` or a measured capture | `lapic::state` (to be written) |
-| [open] | I/O APIC: 24 redirection entries, ID, version, IRR; legacy 8259 pair; 8254 channels; RTC/CMOS bytes | U chipset datasheets (`own.sdm`); D `docs/reference-survey.md` | `chipset::state` (to be written) |
+| [ok] | x86-64 register file: GPRs, RIP, RFLAGS, segment registers with hidden parts, CR0/2/3/4/8, DR0-3/6/7, GDTR/IDTR/LDTR/TR, EFER | P Intel SDM 325462 vol. 3 §3.2, §2.5, §27.4.1, §20.2.3-20.2.4; AMD APM 24593 §15.5.1, §2.3.1.7 | `machinekit-model` `tests/x64.rs::x64::regs` |
+| [unread] | MSR set: a table of MSR index, name, width, which are architectural, which Hyper-V synthetic (`0x40000000..0x400000FF`), which are saved | P APM 24593 Appendix A; SDM vol. 4 MSR tables; U Hyper-V synthetic MSR numbers (TLFS not read) | `machinekit-model` `tests/msr.rs` |
+| [ok] | XSAVE area: legacy 512 B region, header, component offsets from CPUID leaf 0xD, compacted vs standard form; refuses a size the header contradicts | P Intel SDM vol. 1 §13.2, §13.4, §13.8; AMD APM 24593 §11.5.3 | `machinekit-model` `tests/xsave.rs` |
+| [ok] | Local APIC register page (`0xFEE00000` layout): IRR/ISR/TMR vectors, TPR/PPR, LVTs, timer, ICR | P Intel SDM vol. 3 §13.4, §13.5, §13.8; AMD APM 24593 §16.3-16.5 | `machinekit-model` `tests/lapic.rs` |
+| [open] | The WHP `InterruptControllerState2` blob that carries the APIC page | L `whp-whvgetvirtualprocessorinterruptcontrollerstate2.md`; layout undocumented (`docs/notes-whp-state.md`) | `none: evidence first` |
+| [ok] | I/O APIC: 24 redirection entries, ID, version, IRR; legacy 8259 pair; 8254 channels; RTC/CMOS bytes | P `x86platform` 82093AA §3, 8259A, 82C54, M48T86, 200-series PCH vol. 2 | `machinekit-model` `tests/chipset.rs` |
 | [open] | SynIC: SCONTROL/SVERSION/SIEFP/SIMP/EOM, SINT0-15, message page, event-flag page; synthetic timer config/count per VP | L TLFS 6.0b; L WHP state types `SynicMessagePage`, `SynicEventFlagPage`, `SynicTimerState` (whp-whvgetvirtualprocessorstate.md) | `synic::state` (to be written) |
 | [open] | Partition-wide Hyper-V state: guest OS id, hypercall page MSR, reference TSC page MSR, partition privileges, hypervisor-version registers | L TLFS 6.0b §2.4, §4.2.2; L whp-whvvirtualprocessordatatypes.md register list | `hv::partition` (to be written) |
 | [open] | VMBus state model: offered channels (relid, interface type and instance GUID), open/closed, ring GPADL handles, GPADL table (id, ranges), monitor pages, connection version | L TLFS; observed behaviour of guest drivers, not an external spec | `vmbus::state` (to be written) |
-| [open] | A validator that returns every inconsistency found (not the first): e.g. CR0.PG with no CR3 mapping, EFER.LMA without LME, APIC base MSR vs LAPIC enable | U SDM (as read) | `validate::x64` (to be written) |
+| [ok] | A validator that returns every inconsistency found (not the first): e.g. CR0.PG with no CR3 mapping, EFER.LMA without LME, APIC base MSR vs LAPIC enable | P Intel SDM vol. 3 §29.3.1, §2.5, §3.4.5.3, §13.4.3, §13.12.5.1; AMD APM 24593 §15.5.1 | `machinekit-model` `tests/validate.rs` |
 
 ## M2: WHP mapping (pure, no WHP calls)
 
@@ -49,9 +50,11 @@ Anchor tags: **P** = in `primarysource` (ref given), **L** = a local file on the
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
 | [ok] | `GuestMemory` trait: read a guest-physical range, report holes; flat-dump and sparse-range implementations | D `docs/architecture.md` §Memory | `machinekit-mem` `flat::tests`, `sparse::tests` |
-| [unread] | Guest-virtual translation: 4-level and 5-level long mode, PAE, 32-bit, 4 KiB/2 MiB/1 GiB pages, NX, user/supervisor, with a page-fault result naming the level | U SDM vol. 3 §4 (`own.sdm`) | `machinekit-mem` `translate::tests` |
-| [open] | Walk reports the same answer as `WHvTranslateGva` on a synthetic table set (oracle is a hand-built table, not the platform) | L whp-whvtranslategva.md | `mem::translate_oracle` (to be written) |
-| [open] | `machinekit mem read/translate/walk` over a file | D `docs/architecture.md` §CLI | `cli::mem` (to be written) |
+| [ok] | Guest-virtual translation: 32-bit/PSE-36, PAE, 4- and 5-level; 4 KiB to 1 GiB pages; NX, U/S, R/W, CR0.WP, reserved bits and Intel/AMD differences; a fault names the level | P Intel SDM 325462 vol. 3 §5.3-5.6; AMD APM 24593 §5.2-5.6 | `machinekit-mem` `translate::tests` |
+| [ok] | Translation matches answers worked out by hand on synthetic table sets in each mode | P as above | `machinekit-mem` `tests/mem.rs::translate_oracle` |
+| [open] | Walk reports the same answer as `WHvTranslateGva` | L whp-whvtranslategva.md; `own.live` | `none: needs a live partition` |
+| [ok] | `machinekit mem read/translate` over a flat dump | D `docs/architecture.md` §CLI | `machinekit` `tests/cli.rs::mem` |
+| [open] | `machinekit mem walk` | D `docs/architecture.md` §CLI does not say what it prints | `none: needs a definition` |
 | [open] | Kernel-structure listing (process list, module list) from a Windows guest image using symbols; Linux guest by `System.map`/BTF | `symsrvkit`, `pekit` fit checks; U structure layouts vary by build | `none: designed after M3 translate` |
 | [open] | Live read of a WHP partition's memory (`WHvReadGpaRange`) behind the same trait | L whp-whvreadgparange.md; `own.live` | `none: needs a live partition` |
 
@@ -123,7 +126,7 @@ behaviour unsafe.
 | Status | Decision | Default until answered |
 |---|---|---|
 | [open] | `own.ghidra`: may a session analyse the saved-state code paths in `vmwp`, `vmms` and `vid` in the existing Ghidra project `hyperv` (read-only, already analysed with symbols), and may a session import further binaries? | No. M7 does not start. M0 to M6 are unaffected. |
-| [open] | `own.sdm`: the Intel SDM, AMD APM and chipset datasheets are not in `primarysource`. May the owner supply them, or are architectural claims to stay tagged U? | U-tagged, and M1/M3 rows stay `[open]` until promoted. |
+| [answered 2026-12-23] | `own.sdm`: the Intel SDM, AMD APM and chipset datasheets are not in `primarysource`. May the owner supply them, or are architectural claims to stay tagged U? | Moot: these documents are now in `primarysource`; architectural rows cite them. The TLFS is still not there. |
 | [open] | `own.live`: may a session read a live WHP partition (a partition `hvworker` created for the purpose, never an existing VM)? | No live access. |
 | [answered 2026-12-20] | `own.lab`: will the owner produce a saved-state file of a throwaway VM, created and saved by the owner, for analysis? | **Approved in principle** (the owner's reply, 2026-12-20): the OWNER creates and saves the throwaway VM and supplies the file path. No session creates, saves, resumes or touches a VM. The file stays outside every repository. |
 | [open] | `own.format`: the interchange format is machinekit's own (`mkstate`), versioned by this project. Accepted, or should hvworker's own snapshot format lead and machinekit follow? | `mkstate`, with hvworker as the first producer. |

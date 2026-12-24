@@ -4,7 +4,7 @@
 
 One per format family (`own.crates`).
 
-Created when the first `ROADMAP.md` row of the crate lands, not before. Today only `machinekit` exists (scaffold).
+Created when the first `ROADMAP.md` row of the crate lands, not before. `machinekit`, `-core`, `-model`, `-whp` and `-mem` exist.
 
 | Crate | Holds | Depends on | `unsafe` |
 |---|---|---|---|

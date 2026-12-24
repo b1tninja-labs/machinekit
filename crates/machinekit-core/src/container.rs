@@ -8,7 +8,8 @@
 //! bytes after the total length, a body that starts inside the header or directory, and a major version other than
 //! [`MAJOR`].
 
-use crate::{Cursor, Error, Limits, Result};
+use crate::limits::within;
+use crate::{Budget, Cursor, Error, Limits, Result};
 
 /// The first eight bytes of a container.
 pub const MAGIC: [u8; 8] = *b"MKSTATE\0";
@@ -114,18 +115,13 @@ fn invalid(field: &'static str, offset: u64, reason: &'static str) -> Error {
     }
 }
 
-fn bound(limit: &'static str, value: u64, max: u64) -> Result<()> {
-    if value > max {
-        return Err(Error::Limit { limit, value, max });
-    }
-    Ok(())
-}
-
-/// Bounds the section count, including the memory its directory needs.
-fn check_count(count: u64, limits: &Limits) -> Result<()> {
-    bound("max_count", count, limits.max_count)?;
-    let table = count.saturating_mul(size_of::<Section<'_>>() as u64);
-    bound("max_alloc", table, limits.max_alloc)
+/// Bounds the section count and charges the directory's three vectors. The writer only builds one of them, but
+/// charges the same, so it refuses whatever the reader would.
+fn charge_directory(budget: &mut Budget, count: u64, limits: &Limits) -> Result<()> {
+    within("max_count", count, limits.max_count)?;
+    budget.charge_items::<Section<'_>>(count)?;
+    budget.charge_items::<u32>(count)?;
+    budget.charge_items::<(u64, u64)>(count)
 }
 
 /// The rules a section must meet whether it is read or written.
@@ -153,7 +149,7 @@ impl<'a> Container<'a> {
     /// [`Error::Truncated`], [`Error::Limit`] or [`Error::Invalid`]; see the module documentation.
     pub fn parse(input: &'a [u8], limits: &Limits) -> Result<Self> {
         let len = input.len() as u64;
-        bound("max_input", len, limits.max_input)?;
+        within("max_input", len, limits.max_input)?;
         let mut c = Cursor::new(input, 0);
         if c.array::<8>("magic")? != MAGIC {
             return Err(invalid("magic", 0, "not an mkstate container"));
@@ -175,7 +171,7 @@ impl<'a> Container<'a> {
         if total < len {
             return Err(invalid("total length", 16, "bytes follow the container"));
         }
-        check_count(u64::from(count), limits)?;
+        within("max_count", u64::from(count), limits.max_count)?;
         let directory_len = u64::from(count) * ENTRY_LEN as u64;
         if directory_len > c.remaining() as u64 {
             return Err(Error::Truncated {
@@ -186,6 +182,10 @@ impl<'a> Container<'a> {
             });
         }
         let bodies_start = HEADER_LEN as u64 + directory_len;
+
+        // The sections are the container's one level of nesting.
+        let mut budget = Budget::new(limits);
+        budget.nested(|budget| charge_directory(budget, u64::from(count), limits))?;
 
         // The directory fits in the input, so `count` fits in a `usize`.
         let capacity = usize::try_from(count).unwrap_or(0);
@@ -210,7 +210,7 @@ impl<'a> Container<'a> {
             if let Err(slot) = seen.binary_search(&id) {
                 seen.insert(slot, id);
             }
-            bound("max_alloc", length, limits.max_alloc)?;
+            within("max_alloc", length, limits.max_alloc)?;
             if offset < bodies_start {
                 return Err(invalid("section offset", at + 8, "inside the directory"));
             }
@@ -252,7 +252,7 @@ impl<'a> Container<'a> {
     /// [`Error::Limit`] or [`Error::Invalid`] for anything [`Container::parse`] would refuse under `limits`.
     pub fn to_bytes(&self, limits: &Limits) -> Result<Vec<u8>> {
         let count = self.sections.len() as u64;
-        check_count(count, limits)?;
+        Budget::new(limits).nested(|budget| charge_directory(budget, count, limits))?;
         let count = u32::try_from(count)
             .map_err(|_| invalid("section count", 12, "does not fit in 32 bits"))?;
         let bodies_start = HEADER_LEN as u64 + u64::from(count) * ENTRY_LEN as u64;
@@ -263,10 +263,10 @@ impl<'a> Container<'a> {
             if let Err(slot) = seen.binary_search(&s.id) {
                 seen.insert(slot, s.id);
             }
-            bound("max_alloc", s.body.len() as u64, limits.max_alloc)?;
+            within("max_alloc", s.body.len() as u64, limits.max_alloc)?;
             total = total.saturating_add(s.body.len() as u64);
         }
-        bound("max_input", total, limits.max_input)?;
+        within("max_input", total, limits.max_input)?;
 
         let capacity = usize::try_from(total)
             .map_err(|_| invalid("total length", 16, "does not fit in memory"))?;

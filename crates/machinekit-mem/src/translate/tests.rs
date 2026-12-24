@@ -41,6 +41,8 @@ fn paging(mode: PagingMode) -> Paging {
         max_phys_bits: 40,
         nxe: true,
         wp: true,
+        gbyte_pages: true,
+        vendor: Vendor::Intel,
     }
 }
 
@@ -215,7 +217,10 @@ fn pae() {
     i.q(1, 4 + 1, 0x2000 | P | WRITE);
     assert_eq!(
         i.walk(&p, va, READ),
-        fault(Level::Pdpt, FaultReason::ReservedBit)
+        Err(TranslateError::BadPdpte {
+            index: 1,
+            entry: 0x2003
+        })
     );
     assert_eq!(
         i.walk(&p, 1 << 32, READ),
@@ -316,4 +321,124 @@ fn refuses_bad_state_and_a_shallow_depth_limit() {
         i.walk(&p, va, READ),
         Err(TranslateError::Input(Error::Invalid { .. }))
     ));
+}
+
+// `sdm` §5.4.1: Intel loads all four PDPTEs, so a bad one the address does not use still counts, while `apm-2`
+// §5.5.3 checks only the entry in use, as a page fault.
+#[test]
+fn pae_pdpte_reserved_bits_differ_by_vendor() {
+    let mut i = Image::new();
+    i.q(1, 0, 0x2000 | P);
+    i.q(2, 0, 0x3000 | RWU);
+    i.q(3, 0, 0x4000 | RWU);
+    i.q(1, 3, 0x2000 | P | 1 << 5);
+    let intel = paging(PagingMode::Pae);
+    let amd = Paging {
+        vendor: Vendor::Amd,
+        ..intel
+    };
+    assert_eq!(
+        i.walk(&intel, 0, READ),
+        Err(TranslateError::BadPdpte {
+            index: 3,
+            entry: 0x2021
+        })
+    );
+    assert_eq!(i.walk(&amd, 0, READ).unwrap().gpa, 0x4000);
+    assert_eq!(
+        i.walk(&amd, 3 << 30, READ),
+        fault(Level::Pdpt, FaultReason::ReservedBit)
+    );
+    // A clear P bit hides the rest of the entry.
+    i.q(1, 3, 1 << 5);
+    assert_eq!(i.walk(&intel, 0, READ).unwrap().gpa, 0x4000);
+}
+
+// `apm-2` §5.3.3 figures 5-19 and 5-20 against `sdm` §5.5.4 tables 5-14 and 5-15.
+#[test]
+fn bit_8_of_a_top_level_entry_is_reserved_on_amd_only() {
+    for (mode, table, slot, level) in [
+        (PagingMode::Long4, 1, 1, Level::Pml4),
+        (PagingMode::Long5, 5, 0, Level::Pml5),
+    ] {
+        let (mut i, va) = long4();
+        i.q(5, 0, 0x1000 | RWU);
+        let value = if table == 1 { 0x2000 } else { 0x1000 };
+        i.q(table, slot, value | RWU | 1 << 8);
+        let mut p = paging(mode);
+        p.cr3 = if mode == PagingMode::Long5 {
+            0x5000
+        } else {
+            0x1000
+        };
+        assert_eq!(i.walk(&p, va, READ).unwrap().gpa, 0x1234_5056);
+        p.vendor = Vendor::Amd;
+        assert_eq!(i.walk(&p, va, READ), fault(level, FaultReason::ReservedBit));
+    }
+    // Below the top levels bit 8 is G or ignored on both.
+    let (mut i, va) = long4();
+    i.q(2, 2, 0x3000 | RWU | 1 << 8);
+    let amd = Paging {
+        vendor: Vendor::Amd,
+        ..paging(PagingMode::Long4)
+    };
+    assert_eq!(i.walk(&amd, va, READ).unwrap().gpa, 0x1234_5056);
+}
+
+// `sdm` §5.5.4: without 1 GiB page support, PS is reserved in a PDPTE.
+#[test]
+fn a_gbyte_page_without_cpuid_support_is_reserved() {
+    let (mut i, va) = long4();
+    i.q(2, 2, 0x4000_0000 | RWU | LARGE);
+    let p = Paging {
+        gbyte_pages: false,
+        ..paging(PagingMode::Long4)
+    };
+    assert_eq!(
+        i.walk(&p, va, READ),
+        fault(Level::Pdpt, FaultReason::ReservedBit)
+    );
+    assert_eq!(
+        i.walk(&paging(PagingMode::Long4), va, READ)
+            .unwrap()
+            .page_size,
+        1 << 30
+    );
+}
+
+// `sdm` tables 5-9 to 5-11 and §5.4.2: PAE PDEs and PTEs reserve bits 62:M (not 51:M as long mode does), bits 20:13
+// of a 2 MiB PDE, and bit 63 without EFER.NXE.
+#[test]
+fn pae_reserved_bits_reach_bit_62() {
+    let p = paging(PagingMode::Pae);
+    let base = || {
+        let mut i = Image::new();
+        i.q(1, 0, 0x2000 | P);
+        i.q(2, 0, 0x3000 | RWU);
+        i.q(3, 0, 0x4000 | RWU);
+        i
+    };
+    for (table, value, level) in [
+        (2, 0x3000 | RWU | 1 << 62, Level::Pd),
+        (3, 0x4000 | RWU | 1 << 52, Level::Pt),
+        (2, 0x20_2000 | RWU | LARGE, Level::Pd),
+    ] {
+        let mut i = base();
+        i.q(table, 0, value);
+        assert_eq!(i.walk(&p, 0, READ), fault(level, FaultReason::ReservedBit));
+    }
+    let mut i = base();
+    i.q(3, 0, 0x4000 | RWU | NX);
+    assert!(!i.walk(&p, 0, READ).unwrap().executable);
+    assert_eq!(
+        i.walk(&Paging { nxe: false, ..p }, 0, READ),
+        fault(Level::Pt, FaultReason::ReservedBit)
+    );
+    // Long mode ignores bits 62:52 (`sdm` tables 5-15 to 5-20).
+    let (mut i, va) = long4();
+    i.q(4, 4, 0x1234_5000 | RWU | 1 << 52 | 1 << 62);
+    assert_eq!(
+        i.walk(&paging(PagingMode::Long4), va, READ).unwrap().gpa,
+        0x1234_5056
+    );
 }

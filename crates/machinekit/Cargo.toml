@@ -10,6 +10,7 @@ publish = false # remove once the name is confirmed free: python names.py --crat
 
 [dependencies]
 machinekit-core = { path = "../machinekit-core" }
+machinekit-mem = { path = "../machinekit-mem" }
 
 [lints]
 workspace = true

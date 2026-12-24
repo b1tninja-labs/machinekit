@@ -6,4 +6,4 @@ mod limits;
 pub mod container;
 
 pub use cursor::Cursor;
-pub use limits::{Error, Limits, Result};
+pub use limits::{Budget, Error, Limits, Result};

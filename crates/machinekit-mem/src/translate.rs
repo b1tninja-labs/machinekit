@@ -1,10 +1,26 @@
 //! x86 guest-virtual to guest-physical translation.
 //!
-//! The entry bit layouts are from memory of the Intel SDM vol. 3 §4, which has not been read here:
-//! the tests show the walker agrees with that reading, not that the reading is right. Not modelled:
-//! SMEP, SMAP, protection keys, shadow stacks, accessed/dirty updates, and CPUID gating of 1 GiB
-//! pages (they are assumed supported). PAE PDPTEs are read from memory, not from the registers the
-//! processor loaded them into.
+//! The entry layouts and rules were checked against two vendor manuals, both read through `primarysource`:
+//!
+//! - Intel SDM, document 325462 (`sdm`), volume 3A chapter 5: §5.1.1 (modes, canonical widths), §5.1.3 (CR0.WP,
+//!   CR4.PSE, EFER.NXE), §5.1.4 (CPUID gating), §5.3 (32-bit paging, PSE-36, tables 5-3 to 5-6), §5.4.1 and §5.4.2
+//!   (PAE, tables 5-7 to 5-11), §5.5.4 (4-level and 5-level, tables 5-14 to 5-20), §5.6.1 (access rights), §5.7
+//!   (page faults).
+//! - AMD64 APM volume 2, publication 24593 rev. 3.46 (`apm-2`): §5.2.1 to §5.2.3 (legacy modes), §5.3.1 to §5.3.5
+//!   (long mode, figures 5-19 to 5-34), §5.4.1 (entry fields), §5.5.3 (PAE PDPEs), §5.6 and §5.8 (protection).
+//!
+//! The manuals differ in two places the walk can see, selected by [`Vendor`]:
+//!
+//! - AMD requires bit 8 of a PML4E or PML5E to be zero (`apm-2` §5.3.3, figures 5-19 and 5-20); Intel ignores it
+//!   (`sdm` §5.5.4, tables 5-14 and 5-15).
+//! - A PAE PDPTE with a reserved bit: Intel loads all four PDPTEs when CR3 is written and that load fails with
+//!   `#GP` (`sdm` §5.4.1); current AMD processors check the entry at the point of use and raise `#PF` (`apm-2`
+//!   §5.5.3).
+//!
+//! Not modelled: SMEP, SMAP, protection keys, shadow stacks, HLAT, linear-address masking, upper-address ignore,
+//! accessed/dirty updates, and a processor without PAT (which would reserve the PAT bit). A processor without
+//! PSE-36 behaves as `max_phys_bits` 32 does for 32-bit paging. PAE PDPTEs are read from memory, not from the
+//! registers the processor loaded them into.
 
 use std::fmt;
 
@@ -28,12 +44,23 @@ pub enum PagingMode {
     Long5,
 }
 
+/// Whose rules apply where the two manuals differ. See the module documentation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Vendor {
+    /// Intel 64.
+    #[default]
+    Intel,
+    /// AMD64.
+    Amd,
+}
+
 /// The processor state a walk depends on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Paging {
     /// Paging mode.
     pub mode: PagingMode,
-    /// The CR3 value, flag bits included.
+    /// The CR3 value, flag bits included. Only the table address is used: bits 31:12 for 32-bit paging, 31:5
+    /// for PAE, `max_phys_bits - 1`:12 in long mode (`sdm` §5.3, §5.4.1, §5.5.4).
     pub cr3: u64,
     /// MAXPHYADDR, 32 to 52.
     pub max_phys_bits: u8,
@@ -41,6 +68,10 @@ pub struct Paging {
     pub nxe: bool,
     /// CR0.WP.
     pub wp: bool,
+    /// CPUID reports 1 GiB pages. Without them PS is reserved in a PDPTE (`sdm` §5.5.4).
+    pub gbyte_pages: bool,
+    /// The processor vendor.
+    pub vendor: Vendor,
 }
 
 /// The access to check. The default is a supervisor read.
@@ -119,6 +150,14 @@ pub enum TranslateError {
         /// Its address.
         gpa: u64,
     },
+    /// Intel PAE only: a present PDPTE has a reserved bit set, so loading CR3 raises `#GP` and there is no walk
+    /// (`sdm` §5.4.1).
+    BadPdpte {
+        /// Which of the four.
+        index: u8,
+        /// Its value.
+        entry: u64,
+    },
     /// The address is not canonical, or does not fit a 32-bit mode.
     BadAddress(u64),
     /// Bad paging state, or a limit.
@@ -131,6 +170,12 @@ impl fmt::Display for TranslateError {
             Self::Fault(p) => write!(f, "page fault at {:?}: {:?}", p.level, p.reason),
             Self::TableUnreadable { level, gpa } => {
                 write!(f, "{level:?} entry at {gpa:#x} is not in the memory source")
+            }
+            Self::BadPdpte { index, entry } => {
+                write!(
+                    f,
+                    "PDPTE {index} ({entry:#x}) has a reserved bit: loading CR3 faults"
+                )
             }
             Self::BadAddress(gva) => write!(f, "address {gva:#x} is not valid in this mode"),
             Self::Input(e) => e.fmt(f),
@@ -179,6 +224,8 @@ const WRITE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
 const LARGE: u64 = 1 << 7;
 const NX: u64 = 1 << 63;
+/// Bit 8 of an AMD PML4E or PML5E, must be zero.
+const AMD_PML_MBZ: u64 = 1 << 8;
 
 /// Bits `lo..hi`.
 const fn bits(lo: u32, hi: u32) -> u64 {
@@ -189,7 +236,9 @@ const fn bits(lo: u32, hi: u32) -> u64 {
     }
 }
 
-/// Translates `gva`. The walk visits one entry per level, so it ends even on a self-referencing
+/// Translates `gva` (`sdm` §5.3, §5.4.2, §5.5.4; `apm-2` §5.2, §5.3).
+///
+/// The walk visits one entry per level (Intel PAE also checks the four PDPTEs first), so it ends even on a self-referencing
 /// table; `limits.max_depth` bounds the number of levels.
 ///
 /// # Errors
@@ -202,6 +251,23 @@ pub fn translate<M: GuestMemory + ?Sized>(
     access: Access,
     limits: &Limits,
 ) -> Result<Mapping, TranslateError> {
+    translate_traced(mem, paging, gva, access, limits, &mut Vec::new())
+}
+
+/// [`translate`], also appending each entry it reads on the walk to `trace`, so that a caller can show how far a
+/// failed walk got. The Intel PAE load of the four PDPTEs is not traced.
+///
+/// # Errors
+///
+/// See [`TranslateError`].
+pub fn translate_traced<M: GuestMemory + ?Sized>(
+    mem: &M,
+    paging: &Paging,
+    gva: u64,
+    access: Access,
+    limits: &Limits,
+    trace: &mut Vec<Step>,
+) -> Result<Mapping, TranslateError> {
     use Level::{Pd, Pdpt, Pt};
 
     let (levels, m) = check_input(paging, gva, limits)?;
@@ -211,6 +277,9 @@ pub fn translate<M: GuestMemory + ?Sized>(
         PagingMode::Pae => paging.cr3 & bits(5, 32),
         PagingMode::Long4 | PagingMode::Long5 => paging.cr3 & bits(12, m),
     };
+    if paging.mode == PagingMode::Pae && paging.vendor == Vendor::Intel {
+        check_pdptes(mem, paging, table, m)?;
+    }
     let mut steps = Vec::with_capacity(levels.len());
     let (mut writable, mut user, mut executable) = (true, true, true);
     let mut denied = None;
@@ -227,11 +296,13 @@ pub fn translate<M: GuestMemory + ?Sized>(
         };
         let entry_gpa = table + index * width;
         let entry = read_entry(mem, level, entry_gpa, narrow)?;
-        steps.push(Step {
+        let step = Step {
             level,
             entry_gpa,
             entry,
-        });
+        };
+        steps.push(step);
+        trace.push(step);
         let fault = |reason| TranslateError::Fault(PageFault { level, reason });
         if entry & PRESENT == 0 {
             return Err(fault(FaultReason::NotPresent));
@@ -250,7 +321,8 @@ pub fn translate<M: GuestMemory + ?Sized>(
             return Err(fault(FaultReason::ReservedBit));
         }
 
-        // A PAE PDPTE carries no permission bits.
+        // A PAE PDPTE carries no permission bits (`sdm` §5.6.1). Elsewhere U/S and R/W must be set at every
+        // level and XD clear at every level (`sdm` §5.6.1; `apm-2` §5.6, §5.8).
         if !pae_pdpt {
             let no_exec = !narrow && entry & NX != 0;
             writable &= entry & WRITE != 0;
@@ -291,6 +363,23 @@ pub fn translate<M: GuestMemory + ?Sized>(
     unreachable!("the last level is always a leaf")
 }
 
+/// The load of the four PDPTE registers that Intel does when CR3 is written (`sdm` §5.4.1, table 5-8).
+fn check_pdptes<M: GuestMemory + ?Sized>(
+    mem: &M,
+    paging: &Paging,
+    table: u64,
+    m: u32,
+) -> Result<(), TranslateError> {
+    let reserved = reserved_bits(paging, Level::Pdpt, false, m);
+    for index in 0..4_u8 {
+        let entry = read_entry(mem, Level::Pdpt, table + u64::from(index) * 8, false)?;
+        if entry & PRESENT != 0 && entry & reserved != 0 {
+            return Err(TranslateError::BadPdpte { index, entry });
+        }
+    }
+    Ok(())
+}
+
 /// Checks the paging state and the address, and picks the levels and MAXPHYADDR.
 fn check_input(
     paging: &Paging,
@@ -325,7 +414,7 @@ fn check_input(
     let valid = if va_bits == 32 {
         gva >> 32 == 0
     } else {
-        // Canonical: the bits from the top implemented one upwards are all equal.
+        // Canonical: bits 63:47 (4-level) or 63:56 (5-level) are all equal (`sdm` §5.1.1; `apm-2` §5.3.1).
         let high = gva >> (va_bits - 1);
         high == 0 || high == u64::MAX >> (va_bits - 1)
     };
@@ -335,7 +424,8 @@ fn check_input(
     Ok((levels, m))
 }
 
-/// The bits that must be clear in a present entry at `level`.
+/// The bits that must be clear in a present entry at `level`: `sdm` §5.3 (32-bit), §5.4.1 and §5.4.2 (PAE), §5.5.4
+/// (long mode); `apm-2` §5.2.2, §5.3 (figures), §5.4.1.
 fn reserved_bits(paging: &Paging, level: Level, large: bool, m: u32) -> u64 {
     use Level::{Pdpt, Pml4, Pml5};
 
@@ -358,6 +448,12 @@ fn reserved_bits(paging: &Paging, level: Level, large: bool, m: u32) -> u64 {
             }
             if matches!(level, Pml5 | Pml4) {
                 reserved |= LARGE;
+                if paging.vendor == Vendor::Amd {
+                    reserved |= AMD_PML_MBZ;
+                }
+            }
+            if level == Pdpt && !paging.gbyte_pages {
+                reserved |= LARGE;
             }
             if large {
                 // Bit 12 is PAT; the rest below the page boundary must be clear.
@@ -371,7 +467,8 @@ fn reserved_bits(paging: &Paging, level: Level, large: bool, m: u32) -> u64 {
     reserved
 }
 
-/// The address of the page a leaf entry maps.
+/// The address of the page a leaf entry maps. A PSE-36 page takes address bits 39:32 from entry bits 20:13
+/// (`sdm` §5.3, table 5-4).
 const fn page_base(entry: u64, shift: u32, narrow: bool, large: bool, m: u32) -> u64 {
     if narrow && large {
         (entry & bits(22, 32)) | ((entry & bits(13, 21)) << 19)

@@ -34,4 +34,4 @@ Run these from this directory; all four must pass before a change is done.
 - Every parser takes `Limits` and is tested against truncation at every prefix (`docs/architecture.md` §Bounds).
 - A sibling by path (`vhdkit`) needs a line in `ROADMAP.md` first.
 - Owner decisions (`own.*` in `ROADMAP.md`) are not yours to take.
-- Do not push beyond what the owner asked; `origin` is the private `b1tninja-labs/machinekit`.
+- Do not push beyond what the owner asked; `origin` is the public `b1tninja-labs/machinekit`; never push `private-history` there.
