@@ -244,24 +244,31 @@ impl HypervisorCpuid {
         self.interface.eax == HV1_SIGNATURE
     }
 
-    /// The version leaf, taken apart.
+    /// The version leaf, taken apart. `None` unless [`Self::is_hv1`], as for [`Self::privileges`].
     #[must_use]
-    pub const fn hypervisor_version(&self) -> HypervisorVersion {
+    pub const fn hypervisor_version(&self) -> Option<HypervisorVersion> {
+        if !self.is_hv1() {
+            return None;
+        }
         let v = self.version;
-        HypervisorVersion {
+        Some(HypervisorVersion {
             major: (v.ebx >> 16) as u16,
             minor: (v.ebx & 0xFFFF) as u16,
             build: v.eax,
             service_pack: v.ecx,
             service_branch: v.edx.to_le_bytes()[3],
             service_number: v.edx & 0x00FF_FFFF,
-        }
+        })
     }
 
-    /// The privilege mask: `EAX` is bits 31:0 and `EBX` bits 63:32.
+    /// The privilege mask: `EAX` is bits 31:0 and `EBX` bits 63:32. `None` unless [`Self::is_hv1`]: the interface
+    /// signature decides what the leaves from `0x40000002` on mean (`msdocs:tlfs-feature-discovery`
+    /// §hypervisor-vendor-neutral-interface-identification---0x40000001).
     #[must_use]
-    pub fn privileges(&self) -> Privileges {
-        Privileges((u64::from(self.features.ebx) << 32) | u64::from(self.features.eax))
+    pub fn privileges(&self) -> Option<Privileges> {
+        self.is_hv1().then(|| {
+            Privileges((u64::from(self.features.ebx) << 32) | u64::from(self.features.eax))
+        })
     }
 }
 
@@ -303,11 +310,17 @@ impl HvState {
         }
     }
 
-    /// Write the three MSRs, the identity first: the hypercall page cannot be enabled without it.
+    /// Write the three MSRs at the end of `msrs`, the identity first: while it is zero the enable bit of the
+    /// hypercall MSR stays zero (`msdocs:tlfs-hypercall-interface` §establishing-the-hypercall-interface-x86x64).
     pub fn store_msrs(&self, msrs: &mut MsrSet) {
-        msrs.set(msr::HV_GUEST_OS_ID, self.guest_os_id.0);
-        msrs.set(msr::HV_HYPERCALL, self.hypercall.0);
-        msrs.set(msr::HV_REFERENCE_TSC, self.reference_tsc.0);
+        synic::store_in_order(
+            msrs,
+            &[
+                (msr::HV_GUEST_OS_ID, self.guest_os_id.0),
+                (msr::HV_HYPERCALL, self.hypercall.0),
+                (msr::HV_REFERENCE_TSC, self.reference_tsc.0),
+            ],
+        );
     }
 
     /// Every inconsistency found.
@@ -319,7 +332,8 @@ impl HvState {
         }
         let unprivileged = self
             .cpuid
-            .is_some_and(|c| !c.privileges().has(Privileges::REFERENCE_TSC));
+            .and_then(|c| c.privileges())
+            .is_some_and(|p| !p.has(Privileges::REFERENCE_TSC));
         if unprivileged && self.reference_tsc.enabled() {
             out.push(HvProblem::ReferenceTscWithoutPrivilege);
         }

@@ -109,11 +109,15 @@ skipped. The first other line is `machinekit-profile 1 source` or `machinekit-pr
 
 - Both roles: `vendor intel|amd|other:<24 hex>`, `host_signature <u32>`, `generation 1|2`,
   `limit_processor_features true|false`, `limit_cpuid true|false`, `cpuid <leaf> <subleaf> <eax> <ebx> <ecx> <edx>`,
-  `synthetic_feature <name>`, `device <kind> <id>`, `offer <relid> <interface> <instance>`,
+  `synthetic_feature <name>`, `device <kind> <id>`, `offer <relid> <interface> <instance> [<sub-channel index>]`,
   `none synthetic_feature|device|offer`.
 - Source only: `version <major>.<minor>`.
 - Target only: `supports_version <major>.<minor>` (repeatable), `reoffered <instance>` (repeatable),
   `none supports_version`.
+
+A sub-channel has its primary channel's interface and instance GUIDs and an index of its own; the index is 0, a primary
+channel, when left out. That the GUIDs are shared is inferred, not read. The comparison matches offers by instance and
+index, and refuses a sub-channel whose primary is not listed. `reoffered <instance>` covers the instance's sub-channels.
 
 An absent directive is unknown; `none` says a list is known to be empty. Unknown directives, extra words and repeated
 values are errors, except that a repeated `cpuid` leaf or `offer` is kept and reported by the comparison. Input and

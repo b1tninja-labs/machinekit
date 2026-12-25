@@ -22,6 +22,15 @@ fn offer(relid: u32, instance: u8) -> Offer {
         relid,
         interface: [instance + 100; 16],
         instance: [instance; 16],
+        subchannel_index: 0,
+    }
+}
+
+/// Sub-channel `index` of `offer(_, instance)`.
+fn subchannel(relid: u32, instance: u8, index: u16) -> Offer {
+    Offer {
+        subchannel_index: index,
+        ..offer(relid, instance)
     }
 }
 
@@ -232,6 +241,7 @@ fn cpuid() {
 fn vmbus() {
     let relid = Blocker::Relid {
         instance: [2; 16],
+        subchannel_index: 0,
         source: 2,
         target: 3,
     };
@@ -252,7 +262,10 @@ fn vmbus() {
             t.offers.as_mut().unwrap()[1].interface = [9; 16];
             t.reoffered.insert([2; 16]);
         }),
-        [Blocker::OfferInterface { instance: [2; 16] }]
+        [Blocker::OfferInterface {
+            instance: [2; 16],
+            subchannel_index: 0
+        }]
     );
     assert_eq!(
         after(|_, t| t.offers.as_mut().unwrap().push(offer(3, 3))),
@@ -280,11 +293,13 @@ fn vmbus() {
         [
             Reoffer {
                 instance: [2; 16],
+                subchannel_index: 0,
                 source: Some(2),
                 target: 3
             },
             Reoffer {
                 instance: [4; 16],
+                subchannel_index: 0,
                 source: None,
                 target: 4
             }
@@ -360,4 +375,67 @@ fn vendor() {
         after(|_, t| t.cpuid.as_mut().unwrap()[0].registers = amd)[0],
         Blocker::VendorContradiction(Side::Target)
     );
+}
+
+/// [`pair`] with a sub-channel of the second channel at both ends.
+fn with_subchannel(edit: impl FnOnce(&mut SourceProfile, &mut TargetProfile)) -> Vec<Blocker> {
+    after(|s, t| {
+        s.offers.as_mut().unwrap().push(subchannel(3, 2, 1));
+        t.offers.as_mut().unwrap().push(subchannel(3, 2, 1));
+        edit(s, t);
+    })
+}
+
+#[test]
+fn identical_profiles_with_a_sub_channel_are_clear() {
+    assert_eq!(with_subchannel(|_, _| {}), []);
+}
+
+#[test]
+fn sub_channel_differences_are_refused() {
+    assert_eq!(
+        with_subchannel(|_, t| {
+            t.offers.as_mut().unwrap().pop();
+            t.reoffered.insert([2; 16]);
+        }),
+        [Blocker::OfferMissing(subchannel(3, 2, 1))]
+    );
+    assert_eq!(
+        with_subchannel(|_, t| t.offers.as_mut().unwrap()[2].relid = 4),
+        [Blocker::Relid {
+            instance: [2; 16],
+            subchannel_index: 1,
+            source: 3,
+            target: 4
+        }]
+    );
+    assert_eq!(
+        with_subchannel(|_, t| t.offers.as_mut().unwrap().push(subchannel(4, 2, 2))),
+        [Blocker::OfferAdded(subchannel(4, 2, 2))]
+    );
+    // The same index twice is still a duplicate.
+    assert_eq!(
+        with_subchannel(|_, t| t.offers.as_mut().unwrap().push(subchannel(4, 2, 1)))[0],
+        Blocker::DuplicateOffer {
+            side: Side::Target,
+            offer: subchannel(4, 2, 1)
+        }
+    );
+    // Equal profiles do not excuse a sub-channel that has no primary, or another interface than its primary.
+    for bad in [
+        subchannel(4, 3, 1),
+        Offer {
+            interface: [9; 16],
+            ..subchannel(4, 1, 1)
+        },
+    ] {
+        assert_eq!(
+            with_subchannel(|s, t| {
+                s.offers.as_mut().unwrap().push(bad);
+                t.offers.as_mut().unwrap().push(bad);
+            }),
+            [Side::Source, Side::Target]
+                .map(|side| Blocker::SubchannelWithoutPrimary { side, offer: bad })
+        );
+    }
 }

@@ -68,6 +68,31 @@ fn roundtrip() {
     assert_eq!(parsed.sections.len(), 0);
 }
 
+/// The bytes `docs/formats.md` §4 describes, written out by hand.
+#[test]
+fn layout() {
+    let container = Container {
+        minor: 0x0201,
+        sections: vec![Section::new(3, true, b"123456789")],
+    };
+    let mut want = Vec::new();
+    want.extend_from_slice(b"MKSTATE\0");
+    want.extend_from_slice(&[1, 0, 0x01, 0x02]); // major, minor
+    want.extend_from_slice(&[1, 0, 0, 0]); // section count
+    want.extend_from_slice(&[65, 0, 0, 0, 0, 0, 0, 0]); // total length
+    want.extend_from_slice(&[3, 0, 0, 0]); // id
+    want.extend_from_slice(&[1, 0, 0, 0]); // flags: required
+    want.extend_from_slice(&[56, 0, 0, 0, 0, 0, 0, 0]); // offset
+    want.extend_from_slice(&[9, 0, 0, 0, 0, 0, 0, 0]); // length
+    want.extend_from_slice(&[0x83, 0x92, 0x06, 0xE3]); // CRC-32C of the body
+    want.extend_from_slice(&[0; 4]); // reserved
+    want.extend_from_slice(b"123456789");
+    assert_eq!(container.to_bytes(&Limits::default()).unwrap(), want);
+    let parsed = Container::parse(&want, &Limits::default()).unwrap();
+    assert_eq!(parsed.minor, 0x0201);
+    assert_eq!(parsed.section(3).unwrap().body, b"123456789");
+}
+
 #[test]
 fn hostile() {
     let bytes = fixture();

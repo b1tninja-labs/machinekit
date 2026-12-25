@@ -3,7 +3,7 @@
 use machinekit_core::{Error, Limits};
 use machinekit_model::msr::{self, MsrSet};
 use machinekit_model::synic::{
-    EventFlagPage, MessagePage, PAGE_LEN, Sint, SynicProblem, SynicState, TimerExpiry,
+    EventFlagPage, MessagePage, PAGE_LEN, Sint, SynicProblem, SynicState, TimerConfig, TimerExpiry,
 };
 
 fn message_page() -> Vec<u8> {
@@ -148,4 +148,51 @@ fn pages_refuse_truncation_and_limits() {
         EventFlagPage::from_bytes(&bytes[..PAGE_LEN], &small),
         Err(Error::Limit { .. })
     ));
+}
+
+/// Applies timer writes to a destination at reset by the rules of `msdocs:tlfs-timers`: with `AutoEnable` set, a
+/// non-zero count enables the timer, and an enabled one-shot timer whose count is in the past expires at once,
+/// which disables it. Returns how many expired.
+fn expiries(msrs: &MsrSet, now: u64) -> usize {
+    let (mut config, mut count, mut fired) = ([0_u64; 4], [0_u64; 4], 0);
+    for entry in msrs.entries() {
+        let Some(at) = entry.index.checked_sub(msr::HV_STIMER0_CONFIG) else {
+            continue;
+        };
+        let timer = usize::try_from(at / 2).unwrap();
+        if at % 2 == 0 {
+            config[timer] = entry.value;
+        } else {
+            count[timer] = entry.value;
+            if entry.value == 0 {
+                config[timer] &= !1;
+            } else if config[timer] & 8 != 0 {
+                config[timer] |= 1;
+            }
+        }
+        if config[timer] & 3 == 1 && count[timer] <= now {
+            config[timer] &= !1;
+            fired += 1;
+        }
+    }
+    fired
+}
+
+#[test]
+fn an_expired_one_shot_timer_is_not_armed_again() {
+    let mut state = SynicState::default();
+    // Expired: disabled, auto-enable, SINT 2, its expiry time still in the count.
+    state.timers[0].config = TimerConfig(0x2_0008);
+    state.timers[0].count = 100;
+    let mut fresh = MsrSet::new();
+    state.store_msrs(&mut fresh);
+    // A set that already lists the registers, in ascending order.
+    let mut reused = MsrSet::new();
+    reused.push(msr::HV_STIMER0_CONFIG, 0);
+    reused.push(msr::HV_STIMER0_CONFIG + 1, 0);
+    state.store_msrs(&mut reused);
+    for msrs in [fresh, reused] {
+        assert_eq!(expiries(&msrs, 1000), 0);
+        assert_eq!(SynicState::from_msrs(&msrs), state);
+    }
 }

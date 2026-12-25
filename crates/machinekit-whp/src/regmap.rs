@@ -363,7 +363,20 @@ pub fn import_bounded(values: &[Register], limits: &Limits) -> Result<VpRegister
     Ok(out)
 }
 
-/// Turn the model back into registers to set: the register file, then MSRs, then the kept registers.
+/// Pairs of register codes that have to be set in this order, whatever order the MSR set holds them in.
+const SET_BEFORE: [(u32, u32); 2] = [
+    // `WHvRegisterGuestOsId`, `WHvX64RegisterHypercall`: with a zero identity the enable bit of the hypercall MSR
+    // stays zero (`msdocs:tlfs-hypercall-interface`).
+    (0x5002, 0x5001),
+    // `TscAdjust`, `Tsc`: on a processor a write to either moves the other by the same amount (`sdm`
+    // §vol3.20.17.3), so the one written last reads back as captured, and that has to be the TSC. The adjust
+    // value then differs from the captured one. **Assumption:** WHP register writes behave like these MSR writes.
+    (0x2096, 0x2000),
+];
+
+/// Turn the model back into registers to set: the register file, then MSRs, then the kept registers. The guest OS
+/// identity is moved before the hypercall MSR, and `TscAdjust` before `Tsc`. **Assumption:** the registers of one
+/// call are applied in array order; no page states it.
 ///
 /// # Errors
 ///
@@ -419,6 +432,16 @@ pub fn export(vp: &VpRegisters) -> Result<Export> {
             return invalid("kept register", "names a model field");
         }
         out.registers.push((name, value));
+    }
+    for (first, then) in SET_BEFORE {
+        let at = |code| out.registers.iter().position(|r| r.0.0 == code);
+        match (at(first), at(then)) {
+            (Some(first), Some(then)) if first > then => {
+                let moved = out.registers.remove(first);
+                out.registers.insert(then, moved);
+            }
+            _ => {}
+        }
     }
     Ok(out)
 }

@@ -1,6 +1,8 @@
 //! `chipset` obligations.
 
-use machinekit_model::chipset::{Access, Chipset, PitChannel, RedirectionEntry, Rtc, RtcTime};
+use machinekit_model::chipset::{
+    Access, CMOS_BANK, Chipset, PitChannel, RedirectionEntry, Rtc, RtcTime,
+};
 
 #[test]
 fn state() {
@@ -51,8 +53,6 @@ fn state() {
     };
     assert_eq!(chipset.pit[0].mode(), 4);
     assert_eq!(chipset.pit[0].status_byte(), 0b0101_1000);
-
-    assert_eq!(chipset.clone(), chipset);
 }
 
 fn rtc(register_b: u8, clock: [u8; 7]) -> Rtc {
@@ -97,4 +97,69 @@ fn rtc_formats() {
     assert_eq!(rtc(0x02, [0x5A, 0, 0, 1, 1, 1, 0]).time(), None);
     assert_eq!(rtc(0x02, [0, 0, 0x24, 1, 1, 1, 0]).time(), None);
     assert_eq!(rtc(0x00, [0, 0, 0, 1, 1, 1, 0]).time(), None);
+}
+
+#[test]
+fn ioapic_id_irr_and_the_other_pic() {
+    let mut chipset = Chipset::default();
+    chipset.ioapic.id = 0x0500_0000;
+    chipset.ioapic.arbitration = 0x0300_0000;
+    chipset.ioapic.irr = 1 << 23;
+    assert_eq!(chipset.ioapic.read_register(0), Some(0x0500_0000));
+    assert_eq!(chipset.ioapic.read_register(2), Some(0x0300_0000));
+    assert_eq!(chipset.ioapic.irr, 1 << 23);
+
+    // Writing one 8259 leaves the other alone.
+    chipset.pic.master.imr = 0xFB;
+    chipset.pic.master.icw = [0x11, 0x08, 0x04, 0x01];
+    assert_eq!(chipset.pic.master.vector(1), 0x09);
+    assert!(!chipset.pic.master.auto_eoi());
+    assert_eq!(chipset.pic.slave, Chipset::default().pic.slave);
+}
+
+type Flag = fn(RedirectionEntry) -> bool;
+
+#[test]
+fn each_redirection_flag_is_its_own_bit() {
+    let flags: [(u32, Flag); 6] = [
+        (11, RedirectionEntry::logical_destination),
+        (12, RedirectionEntry::delivery_pending),
+        (13, RedirectionEntry::active_low),
+        (14, RedirectionEntry::remote_irr),
+        (15, RedirectionEntry::level_triggered),
+        (16, RedirectionEntry::masked),
+    ];
+    for bit in 0..64 {
+        for (at, flag) in flags {
+            assert_eq!(flag(RedirectionEntry(1 << bit)), bit == at, "bit {bit}");
+        }
+    }
+}
+
+#[test]
+fn cmos_bytes() {
+    let mut rtc = Rtc::default();
+    assert_eq!(rtc.bank.len(), CMOS_BANK);
+    assert_eq!(rtc.extended, None);
+    for (at, byte) in rtc.bank.iter_mut().zip(0..) {
+        *at = byte;
+    }
+    assert_eq!(
+        (
+            rtc.register_a(),
+            rtc.register_b(),
+            rtc.register_c(),
+            rtc.register_d()
+        ),
+        (0x0A, 0x0B, 0x0C, 0x0D)
+    );
+    rtc.extended = Some([0x5A; CMOS_BANK]);
+    rtc.index = 0x7F;
+    rtc.nmi_disabled = true;
+    let chipset = Chipset {
+        rtc: rtc.clone(),
+        ..Chipset::default()
+    };
+    assert_eq!(chipset.rtc, rtc);
+    assert_ne!(chipset, Chipset::default());
 }

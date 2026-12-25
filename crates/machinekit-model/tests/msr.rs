@@ -9,7 +9,8 @@ fn table() {
     }
     for entry in TABLE {
         assert_eq!(msr::info(entry.index), Some(entry));
-        let synthetic = (0x4000_0000..=0x4000_00FF).contains(&entry.index);
+        // Every table entry from `0x40000000` to the last nested `SINT` is a Hyper-V one.
+        let synthetic = (0x4000_0000..=0x4000_109F).contains(&entry.index);
         assert_eq!(entry.class == MsrClass::HyperV, synthetic, "{}", entry.name);
         assert_eq!(entry.evidence, Evidence::Read, "{}", entry.name);
         assert!(matches!(entry.width, 32 | 64));
@@ -36,7 +37,9 @@ fn table() {
         assert_eq!(msr::info(index).unwrap().name, name);
     }
     assert_eq!(msr::class(0x4000_00FF), MsrClass::HyperV);
-    assert_eq!(msr::class(0x4000_0100), MsrClass::Unknown);
+    // Above the first page only a listed index is Hyper-V.
+    assert_eq!(msr::class(0x4000_0109), MsrClass::Unknown);
+    assert_eq!(msr::class(0x4000_10A0), MsrClass::Unknown);
     assert_eq!(msr::class(0x1234), MsrClass::Unknown);
 
     let mut set = MsrSet::new();
@@ -59,4 +62,29 @@ fn table() {
     let base = msr::ApicBase(0xFEE0_0D00);
     assert!(base.bootstrap() && base.x2apic() && base.enabled());
     assert_eq!(base.base(), 0xFEE0_0000);
+}
+
+#[test]
+fn documented_msrs_above_the_first_page_are_hyper_v() {
+    // Addresses and names as in TLFS 6.0b appendix C.
+    for (index, name, saved) in [
+        (0x4000_0100, "CRASH_P0", true),
+        (0x4000_0104, "CRASH_P4", true),
+        (0x4000_0105, "CRASH_CTL", false),
+        (0x4000_0106, "REENLIGHTENMENT_CONTROL", true),
+        (0x4000_0107, "TSC_EMULATION_CONTROL", true),
+        (0x4000_0108, "TSC_EMULATION_STATUS", false),
+        (0x4000_0114, "STIME_UNHALTED_TIMER_CONFIG", true),
+        (0x4000_0115, "STIME_UNHALTED_TIMER_COUNT", true),
+        (0x4000_1002, "NESTED_VP_INDEX", false),
+        (0x4000_1080, "NESTED_SCONTROL", true),
+        (0x4000_1084, "NESTED_EOM", false),
+        (0x4000_1090, "NESTED_SINT0", true),
+        (0x4000_109F, "NESTED_SINT15", true),
+    ] {
+        assert_eq!(msr::class(index), MsrClass::HyperV, "{index:#x}");
+        let entry = msr::info(index).unwrap();
+        assert_eq!(entry.name, format!("HV_X64_MSR_{name}"));
+        assert_eq!(entry.saved, saved, "{name}");
+    }
 }

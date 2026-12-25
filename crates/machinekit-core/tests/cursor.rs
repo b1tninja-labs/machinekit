@@ -25,10 +25,17 @@ fn never_panics_and_names_the_field() {
             }
         }
         let empty = &bytes[..0];
-        assert!(Cursor::new(empty, 0).u8("a").is_err());
-        assert!(Cursor::new(empty, 0).u16("b").is_err());
-        assert!(Cursor::new(empty, 0).u32("c").is_err());
-        assert!(Cursor::new(empty, 0).u64("d").is_err());
-        assert!(Cursor::new(empty, 0).array::<3>("e").is_err());
+        let truncated = |field, need| Error::Truncated {
+            field,
+            offset: 7,
+            need,
+            have: 0,
+        };
+        let c = || Cursor::new(empty, 7);
+        assert_eq!(c().u8("a"), Err(truncated("a", 1)));
+        assert_eq!(c().u16("b"), Err(truncated("b", 2)));
+        assert_eq!(c().u32("c"), Err(truncated("c", 4)));
+        assert_eq!(c().u64("d"), Err(truncated("d", 8)));
+        assert_eq!(c().array::<3>("e"), Err(truncated("e", 3)));
     }
 }

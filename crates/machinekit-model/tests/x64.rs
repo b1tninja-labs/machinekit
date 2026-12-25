@@ -1,6 +1,10 @@
 //! ROADMAP M1: the register file.
 
-use machinekit_model::regs::{Gpr, Registers, SegmentAttributes, cr4, efer};
+use machinekit_core::Limits;
+use machinekit_model::codec::{MachineState, VpState};
+use machinekit_model::regs::{
+    Gpr, Registers, Segment, SegmentAttributes, TableRegister, cr4, efer,
+};
 
 #[test]
 fn regs() {
@@ -33,4 +37,55 @@ fn regs() {
     assert!(r.long_mode() && !r.in_64_bit_code());
     r.cs.attributes = code;
     assert!(r.in_64_bit_code());
+}
+
+/// The struct literals name every field, so adding or removing one stops this test compiling. Every value is
+/// distinct, so a field the codec drops or crosses with another changes the result.
+#[test]
+fn every_field_is_carried() {
+    let segment = |n: u16| Segment {
+        selector: n,
+        base: u64::from(n) << 32,
+        limit: u32::from(n) << 4,
+        attributes: SegmentAttributes::from_vmx(0x80 | u32::from(n & 0xF)),
+    };
+    let table = |n: u16| TableRegister {
+        base: u64::from(n) << 40,
+        limit: n,
+    };
+    let registers = Registers {
+        gpr: std::array::from_fn(|n| 0x100 + n as u64),
+        rip: 1,
+        rflags: 2,
+        es: segment(1),
+        cs: segment(2),
+        ss: segment(3),
+        ds: segment(4),
+        fs: segment(5),
+        gs: segment(6),
+        ldtr: segment(7),
+        tr: segment(8),
+        gdtr: table(9),
+        idtr: table(10),
+        cr0: 3,
+        cr2: 4,
+        cr3: 5,
+        cr4: 6,
+        cr8: 7,
+        dr: [8, 9, 10, 11],
+        dr6: 12,
+        dr7: 13,
+        efer: 14,
+    };
+    let state = MachineState {
+        vps: vec![VpState {
+            registers: Some(registers.clone()),
+            ..VpState::default()
+        }],
+        ..MachineState::default()
+    };
+    let limits = Limits::default();
+    let bytes = state.to_bytes(&limits).unwrap();
+    let back = MachineState::from_bytes(&bytes, &limits).unwrap();
+    assert_eq!(back.vps[0].registers.as_ref(), Some(&registers));
 }

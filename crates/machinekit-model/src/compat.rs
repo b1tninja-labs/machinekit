@@ -108,6 +108,9 @@ pub struct Offer {
     pub interface: Guid,
     /// Interface instance GUID.
     pub instance: Guid,
+    /// 0 for a primary channel. A sub-channel has its primary's GUIDs and an index of its own
+    /// ([`vmbus`](crate::vmbus), where the sharing is inferred).
+    pub subchannel_index: u16,
 }
 
 /// What the guest has seen on the source. `None` is "not known"; an empty set is "none".
@@ -155,7 +158,8 @@ pub struct TargetProfile {
     /// Channels the target would offer.
     pub offers: Option<Vec<Offer>>,
     /// Instances the target will rescind and offer again, or newly offer, with the guest told. Excuses a changed
-    /// relid or an added channel only, never a missing channel or a changed interface.
+    /// relid or an added channel only, never a missing channel or a changed interface. It covers the instance's
+    /// sub-channels too.
     pub reoffered: BTreeSet<Guid>,
 }
 
@@ -245,7 +249,8 @@ pub const MATRIX: &[Row] = &[
     },
     Row {
         check: Check::Vmbus,
-        requires: "the same instances with the same interface and relid, unless declared re-offered",
+        requires: "the same channels, by instance and sub-channel index, with the same interface and relid, unless \
+                   declared re-offered; every sub-channel with its primary",
         cites: &[],
         unconfirmed: Some("the whole rule, and that a guest copes with a rescind and re-offer"),
     },
@@ -328,26 +333,37 @@ pub enum Blocker {
     SyntheticFeature(String),
     /// A device the target lacks.
     Device(Device),
-    /// A profile offers a relid or an instance twice.
+    /// A profile offers a relid, or an instance and sub-channel index, twice.
     DuplicateOffer {
         /// The profile.
         side: Side,
         /// The second offer of the pair.
         offer: Offer,
     },
+    /// A profile offers a sub-channel without the primary channel of its interface and instance.
+    SubchannelWithoutPrimary {
+        /// The profile.
+        side: Side,
+        /// The sub-channel.
+        offer: Offer,
+    },
     /// The target does not offer this channel.
     OfferMissing(Offer),
     /// The target offers a channel the source did not.
     OfferAdded(Offer),
-    /// The same instance with another interface type.
+    /// The same channel with another interface type.
     OfferInterface {
         /// The instance.
         instance: Guid,
+        /// The sub-channel index.
+        subchannel_index: u16,
     },
-    /// The same instance with another relid.
+    /// The same channel with another relid.
     Relid {
         /// The instance.
         instance: Guid,
+        /// The sub-channel index.
+        subchannel_index: u16,
         /// Source relid.
         source: u32,
         /// Target relid.
@@ -371,6 +387,7 @@ impl Blocker {
             Self::SyntheticFeature(_) => Check::SyntheticFeatures,
             Self::Device(_) => Check::Devices,
             Self::DuplicateOffer { .. }
+            | Self::SubchannelWithoutPrimary { .. }
             | Self::OfferMissing(_)
             | Self::OfferAdded(_)
             | Self::OfferInterface { .. }
@@ -384,6 +401,8 @@ impl Blocker {
 pub struct Reoffer {
     /// The instance.
     pub instance: Guid,
+    /// The sub-channel index.
+    pub subchannel_index: u16,
     /// The relid before; `None` for an added channel.
     pub source: Option<u32>,
     /// The relid after.
@@ -639,13 +658,26 @@ impl Run {
         }
     }
 
-    fn offers(&mut self, list: &[Offer], side: Side) -> BTreeMap<Guid, Offer> {
+    fn offers(&mut self, list: &[Offer], side: Side) -> BTreeMap<(Guid, u16), Offer> {
         let mut map = BTreeMap::new();
         let mut relids = BTreeSet::new();
         for &offer in list {
             let new_relid = relids.insert(offer.relid);
-            if map.insert(offer.instance, offer).is_some() || !new_relid {
+            let key = (offer.instance, offer.subchannel_index);
+            if map.insert(key, offer).is_some() || !new_relid {
                 self.push(Blocker::DuplicateOffer { side, offer });
+            }
+        }
+        let primaries: BTreeSet<_> = list
+            .iter()
+            .filter(|o| o.subchannel_index == 0)
+            .map(|o| (o.interface, o.instance))
+            .collect();
+        for &offer in list {
+            if offer.subchannel_index != 0
+                && !primaries.contains(&(offer.interface, offer.instance))
+            {
+                self.push(Blocker::SubchannelWithoutPrimary { side, offer });
             }
         }
         map
@@ -659,13 +691,16 @@ impl Run {
         };
         let ours = self.offers(ours, Side::Source);
         let theirs = self.offers(theirs, Side::Target);
-        for (&instance, &offer) in &ours {
-            let Some(other) = theirs.get(&instance) else {
+        for (&key @ (instance, subchannel_index), &offer) in &ours {
+            let Some(other) = theirs.get(&key) else {
                 self.push(Blocker::OfferMissing(offer));
                 continue;
             };
             if other.interface != offer.interface {
-                self.push(Blocker::OfferInterface { instance });
+                self.push(Blocker::OfferInterface {
+                    instance,
+                    subchannel_index,
+                });
             }
             if other.relid == offer.relid {
                 continue;
@@ -673,24 +708,27 @@ impl Run {
             if target.reoffered.contains(&instance) {
                 self.reoffered.push(Reoffer {
                     instance,
+                    subchannel_index,
                     source: Some(offer.relid),
                     target: other.relid,
                 });
             } else {
                 self.push(Blocker::Relid {
                     instance,
+                    subchannel_index,
                     source: offer.relid,
                     target: other.relid,
                 });
             }
         }
-        for (&instance, &offer) in &theirs {
-            if ours.contains_key(&instance) {
+        for (&key @ (instance, subchannel_index), &offer) in &theirs {
+            if ours.contains_key(&key) {
                 continue;
             }
             if target.reoffered.contains(&instance) {
                 self.reoffered.push(Reoffer {
                     instance,
+                    subchannel_index,
                     source: None,
                     target: offer.relid,
                 });

@@ -15,14 +15,20 @@
 //! - `0x40000022`, `0x40000023`: `tlfs-6.0b` appendix C only.
 //! - `0x40000080` to `0x4000009F`: `msdocs:tlfs-inter-partition-communication` §synic-registers.
 //!
-//! The table does not list every synthetic MSR the specification defines.
+//! - `0x40000003`, `0x40000010`, `0x40000040`, `0x40000070` to `0x40000073`, `0x400000F0`, `0x40000100` to
+//!   `0x40000108`, `0x40000114`, `0x40000115`, `0x40001002`, `0x40001080` to `0x40001084` and `0x40001090` to
+//!   `0x4000109F`: `tlfs-6.0b` §19 appendix C (`0x40000070` to `0x40000072` also
+//!   `msdocs:tlfs-virtual-interrupts`, `0x40000114` and `0x40000115` also `msdocs:tlfs-timers`).
+//!
+//! The table holds what these sources list; a later specification may define more. Above [`SYNTHETIC_LAST`] only a
+//! listed index is classed as Hyper-V.
 //!
 //! `saved` is this project's choice, not a claim of any specification: it marks state a destination has to be given.
 //! Read-only constants, values the platform derives, and write-only triggers are not saved.
 
 /// The first Hyper-V synthetic MSR.
 pub const SYNTHETIC_FIRST: u32 = 0x4000_0000;
-/// The last Hyper-V synthetic MSR.
+/// The end of the range in which an unlisted index is still classed as Hyper-V.
 pub const SYNTHETIC_LAST: u32 = 0x4000_00FF;
 
 /// Address of `TSC`.
@@ -90,7 +96,7 @@ pub const HV_STIMER0_CONFIG: u32 = 0x4000_00B0;
 pub enum MsrClass {
     /// Defined by the Intel or AMD architecture manuals.
     Architectural,
-    /// A Hyper-V synthetic MSR, by the index range.
+    /// A Hyper-V synthetic MSR, by the table or the index range.
     HyperV,
     /// Outside the range and not in the table.
     Unknown,
@@ -201,10 +207,17 @@ pub const TABLE: &[MsrInfo] = &[
     hv(HV_GUEST_OS_ID, "HV_X64_MSR_GUEST_OS_ID", true),
     hv(HV_HYPERCALL, "HV_X64_MSR_HYPERCALL", true),
     hv(HV_VP_INDEX, "HV_X64_MSR_VP_INDEX", false),
+    hv(0x4000_0003, "HV_X64_MSR_RESET", false),
+    hv(0x4000_0010, "HV_X64_MSR_VP_RUNTIME", false),
     hv(HV_TIME_REF_COUNT, "HV_X64_MSR_TIME_REF_COUNT", false),
     hv(HV_REFERENCE_TSC, "HV_X64_MSR_REFERENCE_TSC", true),
     hv(HV_TSC_FREQUENCY, "HV_X64_MSR_TSC_FREQUENCY", false),
     hv(HV_APIC_FREQUENCY, "HV_X64_MSR_APIC_FREQUENCY", false),
+    hv(0x4000_0040, "HV_X64_MSR_NPIEP_CONFIG", true),
+    hv(0x4000_0070, "HV_X64_MSR_EOI", false),
+    hv(0x4000_0071, "HV_X64_MSR_ICR", false),
+    hv(0x4000_0072, "HV_X64_MSR_TPR", false),
+    hv(0x4000_0073, "HV_X64_MSR_VP_ASSIST_PAGE", true),
     hv(HV_SCONTROL, "HV_X64_MSR_SCONTROL", true),
     hv(HV_SVERSION, "HV_X64_MSR_SVERSION", false),
     hv(HV_SIEFP, "HV_X64_MSR_SIEFP", true),
@@ -234,6 +247,40 @@ pub const TABLE: &[MsrInfo] = &[
     hv(0x4000_00B5, "HV_X64_MSR_STIMER2_COUNT", true),
     hv(0x4000_00B6, "HV_X64_MSR_STIMER3_CONFIG", true),
     hv(0x4000_00B7, "HV_X64_MSR_STIMER3_COUNT", true),
+    hv(0x4000_00F0, "HV_X64_MSR_GUEST_IDLE", false),
+    hv(0x4000_0100, "HV_X64_MSR_CRASH_P0", true),
+    hv(0x4000_0101, "HV_X64_MSR_CRASH_P1", true),
+    hv(0x4000_0102, "HV_X64_MSR_CRASH_P2", true),
+    hv(0x4000_0103, "HV_X64_MSR_CRASH_P3", true),
+    hv(0x4000_0104, "HV_X64_MSR_CRASH_P4", true),
+    hv(0x4000_0105, "HV_X64_MSR_CRASH_CTL", false),
+    hv(0x4000_0106, "HV_X64_MSR_REENLIGHTENMENT_CONTROL", true),
+    hv(0x4000_0107, "HV_X64_MSR_TSC_EMULATION_CONTROL", true),
+    hv(0x4000_0108, "HV_X64_MSR_TSC_EMULATION_STATUS", false),
+    hv(0x4000_0114, "HV_X64_MSR_STIME_UNHALTED_TIMER_CONFIG", true),
+    hv(0x4000_0115, "HV_X64_MSR_STIME_UNHALTED_TIMER_COUNT", true),
+    hv(0x4000_1002, "HV_X64_MSR_NESTED_VP_INDEX", false),
+    hv(0x4000_1080, "HV_X64_MSR_NESTED_SCONTROL", true),
+    hv(0x4000_1081, "HV_X64_MSR_NESTED_SVERSION", false),
+    hv(0x4000_1082, "HV_X64_MSR_NESTED_SIEFP", true),
+    hv(0x4000_1083, "HV_X64_MSR_NESTED_SIMP", true),
+    hv(0x4000_1084, "HV_X64_MSR_NESTED_EOM", false),
+    hv(0x4000_1090, "HV_X64_MSR_NESTED_SINT0", true),
+    hv(0x4000_1091, "HV_X64_MSR_NESTED_SINT1", true),
+    hv(0x4000_1092, "HV_X64_MSR_NESTED_SINT2", true),
+    hv(0x4000_1093, "HV_X64_MSR_NESTED_SINT3", true),
+    hv(0x4000_1094, "HV_X64_MSR_NESTED_SINT4", true),
+    hv(0x4000_1095, "HV_X64_MSR_NESTED_SINT5", true),
+    hv(0x4000_1096, "HV_X64_MSR_NESTED_SINT6", true),
+    hv(0x4000_1097, "HV_X64_MSR_NESTED_SINT7", true),
+    hv(0x4000_1098, "HV_X64_MSR_NESTED_SINT8", true),
+    hv(0x4000_1099, "HV_X64_MSR_NESTED_SINT9", true),
+    hv(0x4000_109A, "HV_X64_MSR_NESTED_SINT10", true),
+    hv(0x4000_109B, "HV_X64_MSR_NESTED_SINT11", true),
+    hv(0x4000_109C, "HV_X64_MSR_NESTED_SINT12", true),
+    hv(0x4000_109D, "HV_X64_MSR_NESTED_SINT13", true),
+    hv(0x4000_109E, "HV_X64_MSR_NESTED_SINT14", true),
+    hv(0x4000_109F, "HV_X64_MSR_NESTED_SINT15", true),
     arch(EFER, "EFER", true),
     arch(STAR, "STAR", true),
     arch(LSTAR, "LSTAR", true),
@@ -254,7 +301,7 @@ pub fn info(index: u32) -> Option<&'static MsrInfo> {
         .map(|at| &TABLE[at])
 }
 
-/// The class of any index, known or not. The synthetic range decides `HyperV`.
+/// The class of any index, known or not. The table decides first; an unlisted index in the synthetic range is `HyperV`.
 #[must_use]
 pub fn class(index: u32) -> MsrClass {
     match info(index) {

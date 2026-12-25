@@ -422,6 +422,21 @@ impl Default for SynicState {
     }
 }
 
+/// Puts `writes` at the end of `msrs` in the order given, dropping any earlier entry of the same indices:
+/// [`MsrSet::set`] would keep an entry where it is, and these registers have to be written in this order.
+pub(crate) fn store_in_order(msrs: &mut MsrSet, writes: &[(u32, u64)]) {
+    let mut out = MsrSet::new();
+    for entry in msrs.entries() {
+        if writes.iter().all(|&(index, _)| index != entry.index) {
+            out.push(entry.index, entry.value);
+        }
+    }
+    for &(index, value) in writes {
+        out.push(index, value);
+    }
+    *msrs = out;
+}
+
 fn sint_msr(sint: usize) -> u32 {
     // `sint` is below 16.
     msr::HV_SINT0 + u32::try_from(sint).unwrap_or_default()
@@ -454,18 +469,25 @@ impl SynicState {
     }
 
     /// Write every register a destination has to be given. `SVERSION` and `EOM` are not among them.
+    ///
+    /// The registers end up last in `msrs`, in the order to apply them to timers at their reset value. Each
+    /// count comes before its configuration (`msdocs:tlfs-timers` §synthetic-timer-configuration-register): the
+    /// other way round, `AutoEnable` makes the count write enable a one-shot timer that had already expired.
     pub fn store_msrs(&self, msrs: &mut MsrSet) {
-        msrs.set(msr::HV_SCONTROL, self.scontrol.0);
-        msrs.set(msr::HV_SIEFP, self.siefp.0);
-        msrs.set(msr::HV_SIMP, self.simp.0);
+        let mut writes = vec![
+            (msr::HV_SCONTROL, self.scontrol.0),
+            (msr::HV_SIEFP, self.siefp.0),
+            (msr::HV_SIMP, self.simp.0),
+        ];
         for (i, sint) in self.sints.iter().enumerate() {
-            msrs.set(sint_msr(i), sint.0);
+            writes.push((sint_msr(i), sint.0));
         }
         for (i, timer) in self.timers.iter().enumerate() {
             let (config, count) = timer_msr(i);
-            msrs.set(config, timer.config.0);
-            msrs.set(count, timer.count);
+            writes.push((count, timer.count));
+            writes.push((config, timer.config.0));
         }
+        store_in_order(msrs, &writes);
     }
 
     /// Every inconsistency found.

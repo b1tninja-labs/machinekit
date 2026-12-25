@@ -38,6 +38,20 @@ fn every_directive_reaches_the_comparison() {
 }
 
 #[test]
+fn a_sub_channel_index_tells_offers_of_one_instance_apart() {
+    let limits = Limits::default();
+    let sub = "offer 2 00000000-0000-0000-0000-000000000001 00000000000000000000000000000002 1\n";
+    let ours = source((source_text() + sub).as_bytes(), &limits).unwrap();
+    let theirs = target((target_text() + sub).as_bytes(), &limits).unwrap();
+    let offers = ours.offers.as_ref().unwrap();
+    assert_eq!(
+        (offers[0].subchannel_index, offers[1].subchannel_index),
+        (0, 1)
+    );
+    assert!(check(&ours, &theirs).is_ok());
+}
+
+#[test]
 fn absent_is_unknown_and_none_is_empty() {
     let limits = Limits::default();
     let bare = source(b"machinekit-profile 1 source\n", &limits).unwrap();
@@ -70,6 +84,10 @@ fn refuses_what_the_format_does_not_allow() {
         ("none device\ndevice a b", "none"),
         ("none cpuid", "none"),
         ("offer 1 00 00", "offer"),
+        (
+            "offer 1 00000000000000000000000000000001 00000000000000000000000000000002 0x10000",
+            "offer",
+        ),
         ("vendr intel", "directive"),
         ("vendor intel extra", "directive"),
         ("cpuid 1 2 3 4 5 6 7 8 9", "directive"),

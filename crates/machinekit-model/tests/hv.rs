@@ -2,7 +2,8 @@
 
 use machinekit_core::{Error, Limits};
 use machinekit_model::hv::{
-    CpuidRegs, GuestOsId, HvProblem, HvState, HypervisorCpuid, Privileges, ReferenceTscPage,
+    CpuidRegs, GuestOsId, HV1_SIGNATURE, HvProblem, HvState, HypervisorCpuid, Privileges,
+    ReferenceTscPage,
 };
 use machinekit_model::msr::{self, MsrSet};
 
@@ -28,7 +29,9 @@ fn partition() {
 
     let mut bad = state.clone();
     bad.guest_os_id = GuestOsId(0);
-    bad.cpuid = Some(HypervisorCpuid::default());
+    let mut hv1 = HypervisorCpuid::default();
+    hv1.interface.eax = HV1_SIGNATURE;
+    bad.cpuid = Some(hv1);
     assert_eq!(
         bad.problems(),
         [
@@ -67,13 +70,13 @@ fn cpuid_leaves() {
     assert_eq!(cpuid.max_leaf(), 0x4000_0005);
     assert_eq!(&cpuid.vendor_id(), b"Microsoft Hv");
     assert!(cpuid.is_hv1());
-    let v = cpuid.hypervisor_version();
+    let v = cpuid.hypervisor_version().expect("Hv#1");
     assert_eq!((v.major, v.minor, v.build), (10, 1, 26_100));
     assert_eq!(
         (v.service_pack, v.service_branch, v.service_number),
         (2, 3, 4)
     );
-    let privileges = cpuid.privileges();
+    let privileges = cpuid.privileges().unwrap();
     assert!(privileges.has(Privileges::REFERENCE_TSC));
     assert!(privileges.has(Privileges::POST_MESSAGES));
     assert!(!privileges.has(Privileges::SIGNAL_EVENTS));
@@ -103,4 +106,34 @@ fn reference_tsc_page() {
         ));
     }
     assert!(ReferenceTscPage::from_bytes(&bytes, &limits).is_err());
+}
+
+#[test]
+fn the_guest_os_id_is_stored_before_the_hypercall_msr() {
+    let state = HvState {
+        guest_os_id: GuestOsId(1),
+        hypercall: machinekit_model::hv::HypercallMsr(0x1001),
+        ..HvState::default()
+    };
+    // A set that already lists the registers, the hypercall MSR first.
+    let mut msrs = MsrSet::new();
+    msrs.push(msr::HV_HYPERCALL, 0);
+    msrs.push(msr::HV_GUEST_OS_ID, 0);
+    state.store_msrs(&mut msrs);
+    let at = |index| msrs.entries().iter().position(|e| e.index == index);
+    assert!(at(msr::HV_GUEST_OS_ID) < at(msr::HV_HYPERCALL));
+    assert_eq!(HvState::from_msrs(&msrs), state);
+}
+
+#[test]
+fn another_interface_has_no_hyper_v_privileges() {
+    let mut cpuid = HypervisorCpuid::default();
+    // Not `Hv#1`, so the leaves from 0x40000002 on mean something else.
+    cpuid.interface.eax = 0x0100_7AFB;
+    let state = HvState {
+        reference_tsc: machinekit_model::synic::PageRegister(0x1001),
+        cpuid: Some(cpuid),
+        ..HvState::default()
+    };
+    assert_eq!(state.problems(), []);
 }

@@ -10,6 +10,11 @@
 //!   ([`crate::statetypes::check_set_size`], which the executor applies to the destination's size).
 //! - A mapping replaces earlier mappings of the same pages: `msdocs:whp-whvmapgparange`.
 //!
+//! `TscDeadline` is set on its own, after the state blobs: the local APIC timer mode is part of the interrupt
+//! controller state, a processor ignores a write to `IA32_TSC_DEADLINE` outside TSC-deadline mode, and a change
+//! into or out of that mode disarms the timer (`sdm` §vol3.13.5.4.1). **Assumption:** WHP register and state
+//! writes behave the same way; no page states it.
+//!
 //! **Unconfirmed:** the order among per-processor operations (registers, then state blobs in code order except
 //! that XSAVE and the APIC come first), and that registers, state, memory and time may be done in this order.
 //! No page states one.
@@ -22,6 +27,8 @@ use machinekit_model::msr::MsrValue;
 use std::collections::BTreeSet;
 
 const PAGE: u64 = 4096;
+/// `IA32_TSC_DEADLINE`.
+const TSC_DEADLINE: u32 = 0x6E0;
 /// Read, write, execute and track-dirty-pages of `WHV_MAP_GPA_RANGE_FLAGS`.
 const MAP_FLAGS: u32 = 0xF;
 
@@ -305,9 +312,14 @@ pub fn plan_import(
         plan.unexported_msrs
             .extend(export.unexported.into_iter().map(|m| (vp.index, m)));
         plan.steps.push(Step::CreateVp { index: vp.index });
+        let deadline = regmap::name_of(regmap::ModelField::Msr(TSC_DEADLINE));
+        let (late, registers): (Vec<_>, Vec<_>) = export
+            .registers
+            .into_iter()
+            .partition(|r| Some(r.0) == deadline);
         plan.steps.push(Step::SetRegisters {
             vp: vp.index,
-            registers: export.registers,
+            registers,
         });
         let mut states: Vec<&(StateType, Vec<u8>)> = vp.states.iter().collect();
         states.sort_by_key(|s| state_rank(s.0));
@@ -322,6 +334,12 @@ pub fn plan_import(
                 vp: vp.index,
                 state: *state,
                 blob: blob.clone(),
+            });
+        }
+        if !late.is_empty() {
+            plan.steps.push(Step::SetRegisters {
+                vp: vp.index,
+                registers: late,
             });
         }
     }
@@ -483,6 +501,84 @@ mod tests {
                 }
             )]
         );
+    }
+
+    /// A source with one processor holding `msrs` in that order, planned.
+    fn plan_with_msrs(msrs: &[(u32, u64)]) -> Plan {
+        let mut input = source();
+        // Every register-file register must be present, so they stay at their defaults.
+        for &(index, value) in msrs {
+            input.vps[1].registers.msrs.push(index, value);
+        }
+        run(&input).unwrap()
+    }
+
+    /// The position of the step that sets an MSR of processor 0, and the position within that step.
+    fn set_at(plan: &Plan, msr: u32) -> (usize, usize) {
+        let name = regmap::name_of(regmap::ModelField::Msr(msr)).unwrap();
+        plan.steps
+            .iter()
+            .enumerate()
+            .find_map(|(step, s)| match s {
+                Step::SetRegisters { vp: 0, registers } => registers
+                    .iter()
+                    .position(|r| r.0 == name)
+                    .map(|at| (step, at)),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn the_guest_os_id_is_set_before_the_hypercall_msr() {
+        // Ascending register code, as a capture by name lists them: the hypercall register is first.
+        let plan = plan_with_msrs(&[(msr::HV_HYPERCALL, 0x1001), (msr::HV_GUEST_OS_ID, 1)]);
+        assert!(set_at(&plan, msr::HV_GUEST_OS_ID) < set_at(&plan, msr::HV_HYPERCALL));
+    }
+
+    #[test]
+    fn the_tsc_deadline_is_set_after_the_interrupt_controller() {
+        let plan = plan_with_msrs(&[(msr::APIC_BASE, 0xFEE0_0900), (TSC_DEADLINE, 5000)]);
+        let apic = plan
+            .steps
+            .iter()
+            .position(|s| {
+                matches!(
+                    s,
+                    Step::SetState {
+                        vp: 0,
+                        state: StateType::InterruptControllerState2,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert!(set_at(&plan, TSC_DEADLINE).0 > apic);
+        // The APIC mode still comes before the state it selects the format of.
+        assert!(set_at(&plan, msr::APIC_BASE).0 < apic);
+    }
+
+    #[test]
+    fn the_restored_tsc_is_not_shifted_by_tsc_adjust() {
+        const ADJUST: u32 = 0x3B;
+        let plan = plan_with_msrs(&[(msr::TSC, 1_000_000), (ADJUST, 700)]);
+        // `sdm` §vol3.20.17.3: a write to either register moves the other by the same amount.
+        let (mut tsc, mut adjust) = (50_u64, 0_u64);
+        let mut writes = [
+            (set_at(&plan, msr::TSC), false),
+            (set_at(&plan, ADJUST), true),
+        ];
+        writes.sort_unstable();
+        for (_, is_adjust) in writes {
+            if is_adjust {
+                tsc = tsc.wrapping_add(700_u64.wrapping_sub(adjust));
+                adjust = 700;
+            } else {
+                adjust = adjust.wrapping_add(1_000_000_u64.wrapping_sub(tsc));
+                tsc = 1_000_000;
+            }
+        }
+        assert_eq!(tsc, 1_000_000);
     }
 
     #[test]

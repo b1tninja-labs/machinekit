@@ -18,7 +18,7 @@
 //! | `cpuid <leaf> <subleaf> <eax> <ebx> <ecx> <edx>` | both, repeatable | one CPUID result |
 //! | `synthetic_feature <name>` | both, repeatable | |
 //! | `device <kind> <id>` | both, repeatable | |
-//! | `offer <relid> <interface guid> <instance guid>` | both, repeatable | one `VMBus` offer |
+//! | `offer <relid> <interface guid> <instance guid> [<sub-channel index>]` | both, repeatable | one `VMBus` offer; the index is 0, a primary channel, when left out |
 //! | `reoffered <instance guid>` | target, repeatable | |
 //! | `none supports_version\|synthetic_feature\|device\|offer` | as the directive | the list is known to be empty |
 //!
@@ -264,11 +264,15 @@ impl Reader {
                 at,
                 "device",
             ),
-            ["offer", relid, interface, instance] => {
+            ["offer", relid, interface, instance, ref index @ ..] if index.len() <= 1 => {
                 let value = Offer {
                     relid: at.number("offer", relid)?,
                     interface: at.hex("offer", interface)?,
                     instance: at.hex("offer", instance)?,
+                    subchannel_index: match index.first() {
+                        Some(text) => at.number("offer", text)?,
+                        None => 0,
+                    },
                 };
                 self.push(&mut raw.offers, value)
             }
