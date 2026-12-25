@@ -13,7 +13,7 @@
 //! with all 16 bytes and written back unchanged.
 
 use crate::regnames::RegisterName;
-use machinekit_core::{Error, Result};
+use machinekit_core::{Budget, Error, Limits, Result};
 use machinekit_model::msr::{self, MsrSet, MsrValue};
 use machinekit_model::regs::{Gpr, Registers, Segment, SegmentAttributes, TableRegister};
 
@@ -307,13 +307,32 @@ fn register_file_codes() -> impl Iterator<Item = u32> {
     (0x00..=0x26).chain([0x2001])
 }
 
-/// Read captured registers into the model.
+/// Read captured registers into the model, under [`Limits::default`].
 ///
 /// # Errors
 ///
 /// [`Error::Invalid`] if a name repeats, a segment has reserved attribute bits set, or a register of the
 /// register file is missing (the model would otherwise hold a zero that was never read).
 pub fn import(values: &[Register]) -> Result<VpRegisters> {
+    import_bounded(values, &Limits::default())
+}
+
+/// [`import`] under the caller's limits.
+///
+/// # Errors
+///
+/// As [`import`], and [`Error::Limit`] naming `max_count`, `max_alloc` or `max_total_alloc`.
+pub fn import_bounded(values: &[Register], limits: &Limits) -> Result<VpRegisters> {
+    let count = values.len() as u64;
+    if count > limits.max_count {
+        return Err(Error::Limit {
+            limit: "max_count",
+            value: count,
+            max: limits.max_count,
+        });
+    }
+    // No list built below is longer than the input; twice, for growth.
+    Budget::new(limits).charge_items::<Register>(count.saturating_mul(2))?;
     let mut out = VpRegisters::default();
     let mut seen = std::collections::BTreeSet::new();
     for &(name, value) in values {
@@ -408,6 +427,34 @@ pub fn export(vp: &VpRegisters) -> Result<Export> {
 mod tests {
     use super::*;
     use crate::regnames::{REGISTERS, RegisterGroup};
+
+    #[test]
+    fn import_bounded_refuses_past_the_limits() {
+        let all = captured();
+        for (limit, limits) in [
+            (
+                "max_count",
+                Limits {
+                    max_count: 4,
+                    ..Limits::default()
+                },
+            ),
+            (
+                "max_total_alloc",
+                Limits {
+                    max_total_alloc: 100,
+                    ..Limits::default()
+                },
+            ),
+        ] {
+            let got = import_bounded(&all, &limits);
+            assert!(
+                matches!(got, Err(Error::Limit { limit: l, .. }) if l == limit),
+                "{limit}: {got:?}"
+            );
+        }
+        assert!(import_bounded(&all, &Limits::default()).is_ok());
+    }
 
     #[test]
     fn every_mapped_name_maps_back() {

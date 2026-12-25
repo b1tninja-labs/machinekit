@@ -17,7 +17,7 @@
 use crate::props::{self, ApicMode, Blocker, PartitionProperties, TargetProfile, code};
 use crate::regmap::{self, Register, VpRegisters};
 use crate::statetypes::StateType;
-use machinekit_core::{Error, Limits};
+use machinekit_core::{Budget, Error, Limits};
 use machinekit_model::msr::MsrValue;
 use std::collections::BTreeSet;
 
@@ -214,6 +214,43 @@ fn within(limit: &'static str, value: usize, max: u64) -> Result<(), PlanError> 
     Ok(())
 }
 
+/// Charges what a plan copies out of `source`, and bounds each of its lists, before any of it is copied.
+fn charge_source(source: &ImportSource, limits: &Limits) -> Result<(), PlanError> {
+    let mut budget = Budget::new(limits);
+    let mut list = |count: usize, bytes_each: usize| {
+        within("max_count", count, limits.max_count)?;
+        budget
+            .charge((count as u64).saturating_mul(bytes_each as u64))
+            .map_err(PlanError::Input)
+    };
+    // Twice each, for the growth of the vectors and for the plan's own copy.
+    let p = &source.properties;
+    for words in [&p.processor_features, &p.synthetic_features]
+        .into_iter()
+        .flatten()
+    {
+        list(words.len(), 2 * size_of::<u64>())?;
+    }
+    list(p.cpuid_results.len(), 2 * size_of::<props::CpuidResult>())?;
+    list(p.other.len(), 2 * size_of::<Step>())?;
+    for (_, bytes) in p.other.iter().chain(&source.late_properties) {
+        list(bytes.len(), 2)?;
+    }
+    list(source.late_properties.len(), 2 * size_of::<Step>())?;
+    list(source.memory.len(), 2 * size_of::<Step>())?;
+    list(source.vps.len(), 4 * size_of::<Step>())?;
+    for vp in &source.vps {
+        list(vp.registers.msrs.entries().len(), 4 * size_of::<Register>())?;
+        list(vp.registers.kept.len(), 2 * size_of::<Register>())?;
+        list(vp.states.len(), 2 * size_of::<Step>())?;
+    }
+    // A blob is bytes, not a collection: `max_count` does not apply.
+    for (_, blob) in source.vps.iter().flat_map(|vp| &vp.states) {
+        budget.charge(blob.len() as u64).map_err(PlanError::Input)?;
+    }
+    Ok(())
+}
+
 /// Plan an import: properties, setup, processors with their registers and state, memory, then time.
 ///
 /// `ReferenceTime` is not replayed (no page says how it may be set); it is listed in the plan.
@@ -226,8 +263,7 @@ pub fn plan_import(
     target: &TargetProfile,
     limits: &Limits,
 ) -> Result<Plan, PlanError> {
-    within("max_count", source.vps.len(), limits.max_count)?;
-    within("max_count", source.memory.len(), limits.max_count)?;
+    charge_source(source, limits)?;
     let blockers = props::check(&source.properties, target);
     if !blockers.is_empty() {
         return Err(PlanError::Blocked(blockers));
@@ -351,6 +387,54 @@ mod tests {
             Step::SetState { vp, state, .. } => format!("state {vp} {:x}", state.code()),
             Step::MapGpaRange(r) => format!("map {:x}", r.gpa),
             other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_list_of_the_source_is_bounded() {
+        type Grow = fn(&mut ImportSource);
+        let few = Limits {
+            max_count: 4,
+            ..Limits::default()
+        };
+        let small = Limits {
+            max_total_alloc: 4096,
+            ..Limits::default()
+        };
+        let target = TargetProfile::default();
+        let lists: [Grow; 6] = [
+            |s| s.properties.cpuid_results = vec![props::CpuidResult::default(); 1000],
+            |s| s.properties.other = vec![(1, Vec::new()); 1000],
+            |s| s.late_properties = vec![(1, Vec::new()); 1000],
+            |s| {
+                let mut vp = VpImport::default();
+                for _ in 0..1000 {
+                    vp.registers.msrs.push(1, 0);
+                }
+                s.vps = vec![vp];
+            },
+            |s| {
+                let mut vp = VpImport::default();
+                vp.registers.kept = vec![(crate::regnames::RegisterName(1), [0; 16]); 1000];
+                s.vps = vec![vp];
+            },
+            |s| {
+                s.vps = vec![VpImport {
+                    states: vec![(StateType::XsaveState, Vec::new()); 1000],
+                    ..VpImport::default()
+                }];
+            },
+        ];
+        for grow in lists {
+            let mut source = ImportSource::default();
+            grow(&mut source);
+            for (limit, limits) in [("max_count", &few), ("max_total_alloc", &small)] {
+                let got = plan_import(&source, &target, limits);
+                assert!(
+                    matches!(got, Err(PlanError::Input(Error::Limit { limit: l, .. })) if l == limit),
+                    "{limit}: {got:?}"
+                );
+            }
         }
     }
 

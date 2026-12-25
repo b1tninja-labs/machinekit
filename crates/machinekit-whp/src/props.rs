@@ -9,7 +9,7 @@
 //! Processor count: no page read states a minimum, a maximum or that it is required, so refusing zero or an
 //! absent count, and the caller's maximum, are this project's choices.
 
-use machinekit_core::{Error, Limits, Result};
+use machinekit_core::{Budget, Error, Limits, Result};
 use std::collections::BTreeSet;
 
 /// Property codes this module decodes, and the ones settable after setup.
@@ -62,7 +62,7 @@ pub enum ApicMode {
 }
 
 /// One `WHV_X64_CPUID_RESULT`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[allow(missing_docs)]
 pub struct CpuidResult {
     pub function: u32,
@@ -157,7 +157,7 @@ impl PartitionProperties {
     ///
     /// # Errors
     ///
-    /// [`Error::Limit`] if there are more properties or a longer buffer than `limits` allows;
+    /// [`Error::Limit`] if there are more properties, a longer buffer or a larger total than `limits` allows;
     /// [`Error::Invalid`] for a repeated code, a wrong size or an unknown APIC mode.
     pub fn capture(entries: &[(u32, &[u8])], limits: &Limits) -> Result<Self> {
         let over = |limit, value: usize, max: u64| {
@@ -172,10 +172,13 @@ impl PartitionProperties {
             }
         };
         over("max_count", entries.len(), limits.max_count)?;
+        let mut budget = Budget::new(limits);
         let mut out = Self::default();
         let mut seen = BTreeSet::new();
         for &(property, b) in entries {
-            over("max_alloc", b.len(), limits.max_alloc)?;
+            // What is kept is no longer than the buffer, plus its place in a list and in the set of codes.
+            budget.charge(b.len() as u64)?;
+            budget.charge_items::<(u32, Vec<u8>)>(2)?;
             if !seen.insert(property) {
                 return invalid("property code", "appears twice");
             }
@@ -406,6 +409,24 @@ mod tests {
             synthetic_features: vec![0b10],
             max_processors: Some(2),
         }
+    }
+
+    #[test]
+    fn captured_buffers_are_charged_to_the_total() {
+        let limits = Limits {
+            max_total_alloc: 1000,
+            ..Limits::default()
+        };
+        let buffer = [0_u8; 400];
+        let entries: Vec<(u32, &[u8])> = (0x9000..0x9003).map(|c| (c, &buffer[..])).collect();
+        assert!(PartitionProperties::capture(&entries[..1], &limits).is_ok());
+        assert!(matches!(
+            PartitionProperties::capture(&entries, &limits),
+            Err(Error::Limit {
+                limit: "max_total_alloc",
+                ..
+            })
+        ));
     }
 
     #[test]

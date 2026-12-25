@@ -1,6 +1,6 @@
 //! Memory as a set of separate ranges.
 
-use machinekit_core::{Error, Limits, Result};
+use machinekit_core::{Budget, Error, Limits, Result};
 
 use crate::memory::end_of;
 use crate::{GuestMemory, Hole};
@@ -17,9 +17,10 @@ impl<'a> SparseMemory<'a> {
     ///
     /// # Errors
     ///
-    /// [`Error::Limit`] past `max_count` ranges or `max_input` total bytes; [`Error::Invalid`] for
-    /// ranges that overlap or pass the end of the address space.
+    /// [`Error::Limit`] past `max_count` ranges, `max_input` total bytes, or the allocation limits for the
+    /// list of ranges; [`Error::Invalid`] for ranges that overlap or pass the end of the address space.
     pub fn new(input: impl IntoIterator<Item = (u64, &'a [u8])>, limits: &Limits) -> Result<Self> {
+        let mut budget = Budget::new(limits);
         let mut ranges = Vec::new();
         let (mut count, mut total) = (0_u64, 0_u64);
         for (gpa, bytes) in input {
@@ -29,6 +30,8 @@ impl<'a> SparseMemory<'a> {
             check("max_input", total, limits.max_input)?;
             end_of(gpa, bytes.len())?;
             if !bytes.is_empty() {
+                // Twice, for the growth of the vector.
+                budget.charge_items::<(u64, &[u8])>(2)?;
                 ranges.push((gpa, bytes));
             }
         }
@@ -106,6 +109,23 @@ mod tests {
         let holes = m.read(1, &mut buf).unwrap();
         assert_eq!(buf, [2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0]);
         assert_eq!(holes, [Hole { gpa: 2, len: 6 }, Hole { gpa: 11, len: 2 }]);
+    }
+
+    #[test]
+    fn range_list_is_charged_to_the_total() {
+        let limits = Limits {
+            max_total_alloc: 100,
+            ..Limits::default()
+        };
+        // Endless: only a limit ends it.
+        let ranges = (0_u64..).map(|i| (i * 2, &[1_u8][..]));
+        assert!(matches!(
+            SparseMemory::new(ranges, &limits),
+            Err(Error::Limit {
+                limit: "max_total_alloc",
+                ..
+            })
+        ));
     }
 
     #[test]

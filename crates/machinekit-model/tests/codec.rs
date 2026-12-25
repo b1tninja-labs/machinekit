@@ -300,3 +300,34 @@ fn the_writer_refuses_what_it_would_lose() {
         s.vps[0].registers.as_mut().unwrap().cs.attributes.kind = 16;
     });
 }
+
+#[test]
+fn the_container_directory_counts_towards_the_total() {
+    use machinekit_core::Limits;
+    use machinekit_core::container::Section;
+    // Unknown optional sections with empty bodies: the directory and the list of kept sections are all there is.
+    let bytes = Container {
+        minor: 0,
+        sections: (100..200).map(|id| Section::new(id, false, b"")).collect(),
+    }
+    .to_bytes(&Limits::default())
+    .unwrap();
+    let directory = 100 * (size_of::<Section<'_>>() + 4 + 16) as u64;
+    let kept = 100 * size_of::<machinekit_model::codec::OpaqueSection>() as u64;
+    // Either part fits alone, both do not.
+    let limits = Limits {
+        max_total_alloc: directory.max(kept),
+        ..Limits::default()
+    };
+    let got = machinekit_model::codec::MachineState::from_bytes(&bytes, &limits);
+    assert!(
+        matches!(
+            got,
+            Err(machinekit_core::Error::Limit {
+                limit: "max_total_alloc",
+                ..
+            })
+        ),
+        "{got:?}"
+    );
+}

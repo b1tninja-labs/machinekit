@@ -141,3 +141,40 @@ fn hash_is_fnv1a64() {
     assert_eq!(fnv1a64(b""), 0xCBF2_9CE4_8422_2325);
     assert_eq!(fnv1a64(b"a"), 0xAF63_DC4C_8601_EC8C);
 }
+
+#[test]
+fn bounded_diff_refuses_a_state_that_lists_too_many_fields() {
+    let mut msrs = machinekit_model::msr::MsrSet::new();
+    for index in 0..1000 {
+        msrs.push(index, 0);
+    }
+    let state = machinekit_model::codec::MachineState {
+        vps: vec![machinekit_model::codec::VpState {
+            msrs: Some(msrs),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let limits = machinekit_core::Limits {
+        max_total_alloc: 4096,
+        ..Default::default()
+    };
+    assert!(matches!(
+        machinekit_model::diff::diff_bounded(&state, &state, false, &limits),
+        Err(machinekit_core::Error::Limit {
+            limit: "max_total_alloc",
+            ..
+        })
+    ));
+    let empty = machinekit_model::codec::MachineState::default();
+    assert_eq!(
+        machinekit_model::diff::diff_bounded(
+            &state,
+            &empty,
+            true,
+            &machinekit_core::Limits::default()
+        )
+        .unwrap(),
+        diff(&state, &empty, true)
+    );
+}

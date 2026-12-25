@@ -12,8 +12,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "machinekit-chain"
+version = "0.1.0"
+dependencies = [
+ "machinekit-core",
+]
+
+[[package]]
 name = "machinekit-core"
 version = "0.1.0"
+
+[[package]]
+name = "machinekit-kvm"
+version = "0.1.0"
+dependencies = [
+ "machinekit-core",
+ "machinekit-model",
+]
 
 [[package]]
 name = "machinekit-mem"

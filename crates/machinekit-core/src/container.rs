@@ -148,6 +148,17 @@ impl<'a> Container<'a> {
     ///
     /// [`Error::Truncated`], [`Error::Limit`] or [`Error::Invalid`]; see the module documentation.
     pub fn parse(input: &'a [u8], limits: &Limits) -> Result<Self> {
+        Self::parse_with(input, &mut Budget::new(limits))
+    }
+
+    /// [`Container::parse`] under a budget the caller goes on using, so that the directory counts towards the
+    /// total allocation of the whole read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Container::parse`].
+    pub fn parse_with(input: &'a [u8], budget: &mut Budget) -> Result<Self> {
+        let limits = *budget.limits();
         let len = input.len() as u64;
         within("max_input", len, limits.max_input)?;
         let mut c = Cursor::new(input, 0);
@@ -184,8 +195,7 @@ impl<'a> Container<'a> {
         let bodies_start = HEADER_LEN as u64 + directory_len;
 
         // The sections are the container's one level of nesting.
-        let mut budget = Budget::new(limits);
-        budget.nested(|budget| charge_directory(budget, u64::from(count), limits))?;
+        budget.nested(|budget| charge_directory(budget, u64::from(count), &limits))?;
 
         // The directory fits in the input, so `count` fits in a `usize`.
         let capacity = usize::try_from(count).unwrap_or(0);

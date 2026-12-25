@@ -6,15 +6,17 @@ the hardware allow it. It never runs, resumes, deletes or modifies a VM.
 
 ## Status
 
-Early. Nothing reads another hypervisor's files yet, and nothing converts between formats.
+Early. Nothing reads another hypervisor's saved-state files yet, and nothing converts between formats.
 
 | Works today | Not built |
 |---|---|
-| `mkstate`, this project's own versioned state container | readers for Hyper-V saved state, Xen, QEMU and KVM |
-| the x86-64 state model: registers, MSRs, XSAVE, APIC, chipset, SynIC, VMBus | `convert` and `validate --target` commands |
-| consistency checks and a source/target compatibility matrix (library only) | export and import in any hypervisor |
+| `mkstate`, this project's own versioned state container | readers for Hyper-V saved state, Xen and QEMU |
+| the x86-64 state model: registers, MSRs, XSAVE, APIC, chipset, SynIC, VMBus | the `convert` command |
+| consistency checks and a source/target compatibility matrix | export and import in any hypervisor |
 | WHP register mapping and an import plan, with no platform calls | live access to a partition |
-| `machinekit inspect`, `diff`, `mem read`, `mem translate` | |
+| `machinekit inspect`, `validate`, `diff`, `mem read`, `mem translate` | |
+| decoding KVM state structures from bytes you supply (library only) | |
+| a checkpoint tree from a JSON export you supply (library only) | |
 
 The Hyper-V `.vmrs`, `.vmcx` and `.vmgs` byte layouts are undocumented; `PLAN.md` says what that rules out.
 `ROADMAP.md` is the obligation matrix and the owner decisions; `docs/compatibility.md` and `docs/architecture.md`
@@ -25,6 +27,7 @@ cover the rest.
 Not published to a registry (`publish = false`). From a checkout:
 
     cargo run -p machinekit -- inspect <file>
+    cargo run -p machinekit -- validate <file>
     cargo run -p machinekit -- diff <a> <b>
     cargo run -p machinekit -- mem translate <dump> <cr3> <gva>
 

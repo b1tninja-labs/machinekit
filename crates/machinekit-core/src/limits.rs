@@ -111,6 +111,12 @@ impl Budget {
         }
     }
 
+    /// The bounds this budget enforces.
+    #[must_use]
+    pub const fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
     /// Bytes charged so far.
     #[must_use]
     pub const fn allocated(&self) -> u64 {

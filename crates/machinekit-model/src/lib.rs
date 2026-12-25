@@ -7,6 +7,7 @@ pub mod diff;
 pub mod hv;
 pub mod lapic;
 pub mod msr;
+pub mod profile;
 pub mod regs;
 pub mod synic;
 pub mod validate;

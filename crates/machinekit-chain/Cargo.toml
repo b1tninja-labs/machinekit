@@ -1,0 +1,14 @@
+[package]
+name = "machinekit-chain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "machinekit chain family crate"
+publish = false
+
+[dependencies]
+machinekit-core = { path = "../machinekit-core" }
+
+[lints]
+workspace = true

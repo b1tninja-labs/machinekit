@@ -39,3 +39,6 @@ check is sufficient. The matrix becomes data in `machinekit` at M5.
 
 A validator never says "compatible"; it says "no blocker found among these N checks" and lists them. Every check is a row
 in this document before it is code, with its basis tag.
+
+`validate --target` compares two profiles the caller supplies (`formats.md` §5). Nothing is read from the state file
+for this comparison, so without `--source` every source fact is unknown, and unknown is a blocker.

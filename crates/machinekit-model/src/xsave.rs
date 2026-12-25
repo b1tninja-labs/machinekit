@@ -11,7 +11,7 @@
 //! That the WHP `XsaveState` blob is such an area is **unconfirmed** (`docs/notes-whp-state.md`, G2); this module
 //! does not claim it.
 
-use machinekit_core::{Cursor, Error, Limits, Result};
+use machinekit_core::{Budget, Cursor, Error, Limits, Result};
 
 /// Length of the legacy (`FXSAVE` image) region.
 pub const LEGACY_LEN: usize = 512;
@@ -192,7 +192,10 @@ impl XsaveArea {
             (xstate_bv, false)
         };
 
-        let mut placed = Vec::new();
+        let mut budget = Budget::new(limits);
+        let wanted = u64::from((present >> 2).count_ones());
+        check("max_count", wanted, limits.max_count)?;
+        let mut placed = budget.vec::<Placed>(wanted)?;
         let mut required = EXTENDED_OFFSET as u64;
         let mut next = EXTENDED_OFFSET as u64;
         for index in (2..COMPONENTS).filter(|i| present & (1 << i) != 0) {
@@ -225,9 +228,8 @@ impl XsaveArea {
                 len: component.size as usize,
             });
         }
-        check("max_count", placed.len() as u64, limits.max_count)?;
-
-        let mut ranges: Vec<_> = placed.iter().map(|p| (p.offset, p.len)).collect();
+        let mut ranges = budget.vec::<(usize, usize)>(wanted)?;
+        ranges.extend(placed.iter().map(|p| (p.offset, p.len)));
         ranges.sort_unstable();
         if ranges.windows(2).any(|w| w[1].0 - w[0].0 < w[0].1) {
             return Err(invalid("state component", 512, "CPUID offsets overlap"));
@@ -241,9 +243,10 @@ impl XsaveArea {
                 have: len,
             });
         }
-        check("max_alloc", len, limits.max_alloc)?;
+        let mut copy = budget.vec::<u8>(len)?;
+        copy.extend_from_slice(bytes);
         Ok(Self {
-            bytes: bytes.to_vec(),
+            bytes: copy,
             xstate_bv,
             xcomp_bv,
             placed,

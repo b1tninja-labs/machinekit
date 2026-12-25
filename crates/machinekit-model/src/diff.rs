@@ -8,6 +8,8 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+use machinekit_core::{Budget, Error, Limits, Result};
+
 use crate::codec::{MachineState, VpState};
 use crate::lapic::{LapicPage, PAGE_LEN, offset};
 use crate::msr;
@@ -82,11 +84,28 @@ pub struct Field {
     pub value: Value,
 }
 
-struct Flat(Vec<Field>);
+struct Flat {
+    fields: Vec<Field>,
+    /// `None` when the caller asked for no bound.
+    budget: Option<Budget>,
+    /// The first limit passed; nothing is added after it.
+    over: Option<Error>,
+}
 
 impl Flat {
     fn push(&mut self, key: Key, path: String, value: Value) {
-        self.0.push(Field { key, path, value });
+        if self.over.is_some() {
+            return;
+        }
+        if let Some(budget) = &mut self.budget {
+            // Twice the field, for the growth of the list and the sort.
+            let bytes = 2 * size_of::<Field>() as u64 + path.len() as u64;
+            if let Err(error) = budget.charge(bytes) {
+                self.over = Some(error);
+                return;
+            }
+        }
+        self.fields.push(Field { key, path, value });
     }
 
     fn registers(&mut self, vp: u64, r: &Registers) {
@@ -248,7 +267,17 @@ impl Flat {
 /// Every field of a state, in the fixed order, volatile ones included.
 #[must_use]
 pub fn flatten(state: &MachineState) -> Vec<Field> {
-    let mut flat = Flat(Vec::new());
+    let mut flat = Flat {
+        fields: Vec::new(),
+        budget: None,
+        over: None,
+    };
+    fill(&mut flat, state);
+    flat.fields
+}
+
+/// Adds every field of `state` to `flat`, in the fixed order.
+fn fill(flat: &mut Flat, state: &MachineState) {
     flat.push(
         [0; 5],
         "mkstate.minor".into(),
@@ -267,8 +296,7 @@ pub fn flatten(state: &MachineState) -> Vec<Field> {
         flat.push([2, id, 1, 0, 0], format!("section[{id}]"), opaque(&s.body));
     }
     // A state built by hand need not be in order; a decoded one is, except its sections.
-    flat.0.sort_by_key(|f| f.key);
-    flat.0
+    flat.fields.sort_by_key(|f| f.key);
 }
 
 /// One path whose value differs, or that only one side has.
@@ -285,8 +313,38 @@ pub struct Difference {
 /// The differences from `a` to `b` in the fixed order. Volatile paths are left out unless `all`.
 #[must_use]
 pub fn diff(a: &MachineState, b: &MachineState, all: bool) -> Vec<Difference> {
-    let mut a = flatten(a).into_iter().peekable();
-    let mut b = flatten(b).into_iter().peekable();
+    merge(flatten(a), flatten(b), all)
+}
+
+/// [`diff`] with the two field lists charged to one total. A state read under `limits` can still list many times its
+/// own size in fields, so a caller with untrusted input should use this one.
+///
+/// # Errors
+///
+/// [`Error::Limit`] naming `max_alloc` or `max_total_alloc`.
+pub fn diff_bounded(
+    a: &MachineState,
+    b: &MachineState,
+    all: bool,
+    limits: &Limits,
+) -> Result<Vec<Difference>> {
+    let mut flat = Flat {
+        fields: Vec::new(),
+        budget: Some(Budget::new(limits)),
+        over: None,
+    };
+    fill(&mut flat, a);
+    let first = std::mem::take(&mut flat.fields);
+    fill(&mut flat, b);
+    match flat.over {
+        Some(error) => Err(error),
+        None => Ok(merge(first, flat.fields, all)),
+    }
+}
+
+fn merge(a: Vec<Field>, b: Vec<Field>, all: bool) -> Vec<Difference> {
+    let mut a = a.into_iter().peekable();
+    let mut b = b.into_iter().peekable();
     let mut out = Vec::new();
     loop {
         let order = match (a.peek(), b.peek()) {

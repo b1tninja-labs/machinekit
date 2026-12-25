@@ -8,12 +8,12 @@ use std::path::Path;
 
 use machinekit_core::Limits;
 use machinekit_model::codec::MachineState;
-use machinekit_model::diff::{Difference, Value, diff};
+use machinekit_model::diff::{Difference, Value, diff_bounded};
 
 use crate::read_bounded;
 
 /// `text` as a JSON string, quotes included.
-fn json_string(text: &str) -> String {
+pub(crate) fn json_string(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -95,7 +95,13 @@ pub fn run(args: &[OsString]) -> Option<u8> {
     let (Some(left), Some(right)) = (load(a, &limits), load(b, &limits)) else {
         return Some(2);
     };
-    let found = diff(&left, &right, all);
+    let found = match diff_bounded(&left, &right, all, &limits) {
+        Ok(found) => found,
+        Err(error) => {
+            eprintln!("machinekit: cannot compare: {error}");
+            return Some(2);
+        }
+    };
     let mut out = io::BufWriter::new(io::stdout().lock());
     let written = if json {
         print_json(&mut out, [a, b], &found)

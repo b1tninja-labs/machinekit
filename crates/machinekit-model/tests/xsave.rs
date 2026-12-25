@@ -145,3 +145,23 @@ fn limits_and_cpuid_are_checked() {
     let got = XsaveArea::parse(&area(2048, 0b1100, 0), &overlapping, &Limits::default());
     assert!(matches!(got, Err(Error::Invalid { .. })));
 }
+
+#[test]
+fn parse_charges_the_copy_to_the_total() {
+    let cpuid = machinekit_model::xsave::XsaveCpuid::from_subleaves([]).unwrap();
+    let limits = machinekit_core::Limits {
+        max_total_alloc: 100,
+        ..Default::default()
+    };
+    let got = machinekit_model::xsave::XsaveArea::parse(&[0; 576], &cpuid, &limits);
+    assert!(
+        matches!(
+            got,
+            Err(machinekit_core::Error::Limit {
+                limit: "max_total_alloc",
+                ..
+            })
+        ),
+        "{got:?}"
+    );
+}

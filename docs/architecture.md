@@ -4,7 +4,7 @@
 
 One per format family (`own.crates`).
 
-Created when the first `ROADMAP.md` row of the crate lands, not before. `machinekit`, `-core`, `-model`, `-whp` and `-mem` exist.
+Created when the first `ROADMAP.md` row of the crate lands, not before. `machinekit`, `-core`, `-model`, `-whp`, `-mem`, `-kvm` and `-chain` exist.
 
 | Crate | Holds | Depends on | `unsafe` |
 |---|---|---|---|
@@ -62,14 +62,16 @@ or a registry. The live reader (later) is a separate crate so the pure crates ca
 ## CLI (draft)
 
     machinekit inspect <file>                    section table, manifest, summary
-    machinekit validate <file> [--target NAME]   all findings; exit 1 if any blocker
+    machinekit validate <file> [--target <profile> [--source <profile>]] [--json]
+                                                 all findings; exit 1 if any blocker
     machinekit diff <a> <b> [--json]             field-level differences
     machinekit convert <in> --to mkstate <out>   only for formats whose layout is established
     machinekit mem read <file> <gpa> <len>       hex dump
     machinekit mem translate <file> <cr3> <gva>  page-table walk with each level
     machinekit chain <leaf.avhdx>                parent chain and GUID check
 
-Exit codes: 0 clean, 1 findings, 2 usage or unreadable input. `--json` output through a sibling JSON crate if the fit
+Exit codes: 0 clean, 1 findings, 2 usage or unreadable input. `validate` and `diff` report a corrupt file or a
+limit as 2. In `validate`, warnings and `unknown` findings do not change the exit status. `--json` output through a sibling JSON crate if the fit
 check passes; otherwise hand-written (row to be added).
 
 ## Diff

@@ -333,8 +333,8 @@ impl MachineState {
     /// Whatever [`Container::parse`] returns, or [`Error::Truncated`], [`Error::Limit`] or [`Error::Invalid`] for a
     /// state section that is not as `docs/formats.md` §4 says.
     pub fn from_bytes(input: &[u8], limits: &Limits) -> Result<Self> {
-        let container = Container::parse(input, limits)?;
         let mut budget = Budget::new(limits);
+        let container = Container::parse_with(input, &mut budget)?;
         let mut vps = Vps {
             map: BTreeMap::new(),
             limits: *limits,

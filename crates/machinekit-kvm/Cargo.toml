@@ -1,0 +1,15 @@
+[package]
+name = "machinekit-kvm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "machinekit kvm family crate"
+publish = false
+
+[dependencies]
+machinekit-core = { path = "../machinekit-core" }
+machinekit-model = { path = "../machinekit-model" }
+
+[lints]
+workspace = true
