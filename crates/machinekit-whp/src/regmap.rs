@@ -4,13 +4,15 @@
 //! 10.0.26100.0). The layouts of `WHV_X64_SEGMENT_REGISTER` and `WHV_X64_TABLE_REGISTER` inside the 16-byte
 //! `WHV_REGISTER_VALUE` are from the same header. `SynIC` MSR addresses:
 //! `msdocs:tlfs-inter-partition-communication` §synic-registers; guest OS id and hypercall:
-//! `msdocs:tlfs-hypercall-interface`; reference TSC: `msdocs:tlfs-timers`. The other MSR addresses are the ones
-//! [`machinekit_model::msr`] cites.
+//! `msdocs:tlfs-hypercall-interface`; reference TSC: `msdocs:tlfs-timers`; VP assist page and VP runtime
+//! (read-only): `msdocs:tlfs-vp-properties`. The other mapped MSR addresses are the ones
+//! [`machinekit_model::msr`] cites. The addresses in [`KeptReason::UnlistedMsr`] are from `sdm` §vol4 (Intel SDM
+//! 325462) and, for `VM_CR` and `VM_HSAVE_PA`, `apm-2` §vol2.15.30 (AMD APM 24593).
 //!
 //! **Inference:** that a register holds the MSR or field of the same name. No page states it.
 //!
-//! A code with no field here (FP and XMM, `XCr0`, APIC, events, VMX and SVM MSRs, unknown codes, ...) is kept
-//! with all 16 bytes and written back unchanged.
+//! A code with no field here is kept with all 16 bytes and written back unchanged. For every code in
+//! [`crate::regnames::REGISTERS`] without a field, [`kept_reason`] says why; unknown codes are kept too.
 
 use crate::regnames::RegisterName;
 use machinekit_core::{Budget, Error, Limits, Result};
@@ -77,6 +79,69 @@ pub enum ModelField {
     Msr(u32),
 }
 
+/// Why a known register has no model field and is kept as its 16 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeptReason {
+    /// FP, MMX, XMM and their control words. The model holds this state only as a whole XSAVE area
+    /// (`VpState::xsave`), and no page read says how a register value corresponds to the bytes of that area.
+    XsaveArea,
+    /// The model has no field for `XCR0`, which is not part of the XSAVE area either.
+    ExtendedControl,
+    /// Virtual `CR0`, `CR3`, `CR4` and `CR8`: no model field, and no page read says what they hold.
+    VirtualControl,
+    /// APIC and x2APIC registers. The model holds the APIC as a register page (`LapicPage`), and no page read
+    /// says which member of the value each register uses or how it corresponds to the page. `APIC_BASE` is an
+    /// MSR and is mapped.
+    ApicPage,
+    /// Pending interruptions and events, interrupt and activity state: no model field.
+    Event,
+    /// Nested virtualization state and operations: no model field.
+    Nested,
+    /// A value of the processor or the hypervisor for which no MSR address was identified, so the MSR set cannot
+    /// hold it: the initial APIC ID, the TSC virtual offset, `SSP` and the reference TSC sequence.
+    NoMsrAddress,
+    /// An MSR, with the address it was identified with, that [`machinekit_model::msr`] does not list.
+    /// [`export`] does not set unlisted entries of the MSR set, so mapping it would drop the value.
+    /// That the register holds this MSR is an inference from the names.
+    UnlistedMsr(u32),
+}
+
+/// Why a known register has no model field; `None` for a register with one and for an unknown code.
+#[must_use]
+pub fn kept_reason(name: RegisterName) -> Option<KeptReason> {
+    use KeptReason::{
+        ApicPage, Event, ExtendedControl, Nested, NoMsrAddress, UnlistedMsr, VirtualControl,
+        XsaveArea,
+    };
+    name.info()?;
+    let code = name.0;
+    Some(match code {
+        0x27 => ExtendedControl,
+        0x28..=0x2B => VirtualControl,
+        0x1000..=0x1019 => XsaveArea,
+        0x200C | 0x2087 | 0x208E | 0x501A => NoMsrAddress,
+        // MTRR pairs 8 to F.
+        0x2018..=0x201F => UnlistedMsr(0x200 + (code - 0x2010) * 2),
+        0x2048..=0x204F => UnlistedMsr(0x201 + (code - 0x2040) * 2),
+        0x207C => UnlistedMsr(0xD90), // BNDCFGS
+        0x207E => UnlistedMsr(0xE7),  // MPERF, `MCount`
+        0x207F => UnlistedMsr(0xE8),  // APERF, `ACount`
+        0x2088 => UnlistedMsr(0x122), // TSX_CTRL
+        0x2098 => UnlistedMsr(0xE1),  // UMWAIT_CONTROL
+        0x2099 => UnlistedMsr(0x1C4), // XFD
+        0x209A => UnlistedMsr(0x1C5), // XFD_ERR
+        0x20A1 => UnlistedMsr(0x3A),  // FEATURE_CONTROL
+        // The VMX capability MSRs, from VMX_BASIC to VMX_TRUE_ENTRY_CTLS.
+        0x20A2..=0x20B2 => UnlistedMsr(0x480 + (code - 0x20A2)),
+        0x20B3 => UnlistedMsr(0xC001_0117), // VM_HSAVE_PA
+        0x20B4 => UnlistedMsr(0xC001_0114), // VM_CR
+        0x3002..=0x303F => ApicPage,
+        0x5050..=0x5053 => Nested,
+        0x8000_0000..=0x8000_0008 => Event,
+        _ => return None,
+    })
+}
+
 /// Register code and MSR index for the MSRs that are not runs.
 const MSRS: &[(u32, u32)] = &[
     (0x2000, msr::TSC),
@@ -115,7 +180,9 @@ const MSRS: &[(u32, u32)] = &[
     (0x4013, 0x4000_0083),
     (0x4014, 0x4000_0084),
     (0x5001, 0x4000_0001),
+    (0x5000, 0x4000_0010),
     (0x5002, 0x4000_0000),
+    (0x5013, 0x4000_0073),
     (0x5017, 0x4000_0021),
 ];
 
@@ -489,8 +556,40 @@ mod tests {
                 mapped += 1;
             }
         }
-        // 39 register-file codes and EFER, 38 single MSRs, and 8 + 8 + 8 + 16 in runs.
-        assert_eq!(mapped, 39 + 1 + 38 + 40);
+        // 39 register-file codes and EFER, 40 single MSRs, and 8 + 8 + 8 + 16 in runs.
+        assert_eq!(mapped, 39 + 1 + 40 + 40);
+    }
+
+    #[test]
+    fn every_known_name_has_a_field_or_a_reason_but_not_both() {
+        for row in REGISTERS {
+            let name = RegisterName(row.code);
+            let reason = kept_reason(name);
+            assert_ne!(
+                field_of(name).is_some(),
+                reason.is_some(),
+                "{}: {reason:?}",
+                row.name
+            );
+            if let Some(KeptReason::UnlistedMsr(index)) = reason {
+                assert!(msr::info(index).is_none(), "{} {index:#x}", row.name);
+            }
+        }
+        for code in [0x002C, 0x1020, 0x200F, 0x3004, 0x8000_0009] {
+            assert_eq!(kept_reason(RegisterName(code)), None, "{code:#x}");
+        }
+    }
+
+    #[test]
+    fn unlisted_msr_addresses_are_distinct() {
+        let mut seen = std::collections::BTreeSet::new();
+        for row in REGISTERS {
+            if let Some(KeptReason::UnlistedMsr(index)) = kept_reason(RegisterName(row.code)) {
+                assert!(seen.insert(index), "{} {index:#x}", row.name);
+            }
+        }
+        // 16 MTRR, 8 single, 17 VMX and 2 SVM.
+        assert_eq!(seen.len(), 16 + 8 + 17 + 2);
     }
 
     #[test]
@@ -514,6 +613,8 @@ mod tests {
             ("WHvRegisterSimp", 0x4000_0083),
             ("WHvRegisterGuestOsId", 0x4000_0000),
             ("WHvRegisterReferenceTsc", 0x4000_0021),
+            ("WHvRegisterVpRuntime", 0x4000_0010),
+            ("WHvRegisterVpAssistPage", 0x4000_0073),
         ] {
             let code = RegisterName::from_name(name).unwrap();
             assert_eq!(field_of(code), Some(ModelField::Msr(index)), "{name}");
@@ -576,9 +677,9 @@ mod tests {
         back.sort_by_key(|r| r.0);
         input.sort_by_key(|r| r.0);
         assert_eq!(back, input);
-        // MTRRcap, PRED_CMD, SVERSION and EOM are not state to give a destination.
+        // MTRRcap, PRED_CMD, SVERSION, EOM and VP_RUNTIME are not state to give a destination.
         let skipped: Vec<u32> = out.unexported.iter().map(|e| e.index).collect();
-        assert_eq!(skipped, [0xFE, 0x49, 0x4000_0081, 0x4000_0084]);
+        assert_eq!(skipped, [0xFE, 0x49, 0x4000_0081, 0x4000_0084, 0x4000_0010]);
     }
 
     #[test]

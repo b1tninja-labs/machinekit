@@ -8,10 +8,21 @@ description = "Parse, inspect, validate, diff and convert VM machine state (save
 readme = "../../README.md"
 publish = false # remove once the name is confirmed free: python names.py --crates machinekit
 
+[features]
+# One per family crate. A family without a crate (hyperv-vmrs, xen, qemu) has no feature yet.
+default = ["whp", "mem", "chain"]
+whp = ["dep:machinekit-whp"]
+kvm = ["dep:machinekit-kvm"]
+mem = ["dep:machinekit-mem"]
+chain = ["dep:machinekit-chain"]
+
 [dependencies]
+machinekit-chain = { path = "../machinekit-chain", optional = true }
 machinekit-core = { path = "../machinekit-core" }
-machinekit-mem = { path = "../machinekit-mem" }
+machinekit-kvm = { path = "../machinekit-kvm", optional = true }
+machinekit-mem = { path = "../machinekit-mem", optional = true }
 machinekit-model = { path = "../machinekit-model" }
+machinekit-whp = { path = "../machinekit-whp", optional = true }
 
 [lints]
 workspace = true

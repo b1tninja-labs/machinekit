@@ -1,0 +1,22 @@
+[package]
+name = "machinekit-convert"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "machinekit conversions between families through the neutral model"
+publish = false
+
+[features]
+default = ["whp", "kvm"]
+whp = ["dep:machinekit-whp"]
+kvm = ["dep:machinekit-kvm"]
+
+[dependencies]
+machinekit-core = { path = "../machinekit-core" }
+machinekit-model = { path = "../machinekit-model" }
+machinekit-whp = { path = "../machinekit-whp", optional = true }
+machinekit-kvm = { path = "../machinekit-kvm", optional = true }
+
+[lints]
+workspace = true

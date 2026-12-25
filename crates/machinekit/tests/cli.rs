@@ -2,7 +2,9 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "mem")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use machinekit_core::Limits;
@@ -72,6 +74,7 @@ fn inspect_fixture() {
 }
 
 /// Runs `mem <verb> <file> <rest>` and returns the status, stdout and stderr.
+#[cfg(feature = "mem")]
 fn run_mem(verb: &str, file: &Path, rest: &str) -> (Option<i32>, String, String) {
     let mut args = vec![OsStr::new("mem"), OsStr::new(verb), file.as_os_str()];
     args.extend(rest.split_whitespace().map(OsStr::new));
@@ -83,6 +86,7 @@ fn run_mem(verb: &str, file: &Path, rest: &str) -> (Option<i32>, String, String)
     )
 }
 
+#[cfg(feature = "mem")]
 #[test]
 fn mem() {
     let dir = TempDir::new("mem");
@@ -186,4 +190,68 @@ fn mem() {
     );
     assert_eq!(run_mem("translate", &dump, "0x1000 zero").0, Some(2));
     assert_eq!(run_mem("walk", &dump, "0 0").0, Some(2));
+}
+
+#[test]
+fn features() {
+    let refused = |args: &[&OsStr]| {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(output.stdout.len(), 0, "{args:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let families = [
+        ("whp", Some(cfg!(feature = "whp"))),
+        ("hyperv-vmrs", None),
+        ("xen", None),
+        ("qemu", None),
+        ("kvm", Some(cfg!(feature = "kvm"))),
+        ("mem", Some(cfg!(feature = "mem"))),
+        ("chain", Some(cfg!(feature = "chain"))),
+    ];
+    for (name, included) in families {
+        let err = refused(&[OsStr::new(name), OsStr::new("leaf.avhdx")]);
+        let expected = match included {
+            None => format!(
+                "the `{name}` family is not available in this build: there is no reader for it"
+            ),
+            Some(false) => format!(
+                "the `{name}` family is not available in this build (Cargo feature `{name}`)"
+            ),
+            // `mem` is the one family with a command: these arguments are a usage error.
+            Some(true) if name == "mem" => "usage: ".into(),
+            Some(true) => format!("the `{name}` family is built in, but there is no `{name}`"),
+        };
+        assert!(err.contains(&expected), "{name}: {err}");
+    }
+
+    // A `.vmrs` input is named, not parsed, whether or not it exists.
+    let dir = TempDir::new("features");
+    let saved = dir.0.join("guest.VMRS");
+    fs::write(&saved, b"not an mkstate container").unwrap();
+    let saved = saved.as_os_str();
+    let missing = OsStr::new("missing.vmrs");
+    let other = OsStr::new("other.mkstate");
+    let mut requests = vec![
+        vec![OsStr::new("inspect"), saved],
+        vec![OsStr::new("inspect"), missing],
+        vec![OsStr::new("validate"), saved],
+        vec![OsStr::new("diff"), other, saved],
+    ];
+    if cfg!(feature = "mem") {
+        requests.push(["mem", "read"].map(OsStr::new).to_vec());
+        requests
+            .last_mut()
+            .unwrap()
+            .extend([saved, OsStr::new("0"), OsStr::new("1")]);
+    }
+    for args in requests {
+        let err = refused(&args);
+        assert!(
+            err.contains("the `hyperv-vmrs` family is not available"),
+            "{args:?}: {err}"
+        );
+    }
+    let usage = refused(&[]);
+    assert_eq!(usage.contains("mem translate"), cfg!(feature = "mem"));
 }

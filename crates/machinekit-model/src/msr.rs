@@ -5,7 +5,8 @@
 //! - Addresses and names: `apm-2` Appendix A (§vol2.tbl-A-1); `sdm` `§vol4.msr.IA32_APIC_BASE`, `§vol4.msr.IA32_EFER`,
 //!   `§vol4.msr.IA32_PAT`, `§vol4.msr.IA32_TSC_ADJUST`, `§vol4.msr.IA32_TSC_DEADLINE` (those three as search snippets); `IA32_MISC_ENABLE` at `1A0H` is from
 //!   `sdm` §vol3.22.10.1.2 (search snippet).
-//! - `IA32_SYSENTER_CS` is 32 bits wide in the VMCS (`sdm` §vol3.27.4.1); the others are read and written as 64 bits.
+//! - `IA32_SYSENTER_CS` is 32 bits wide in the VMCS (`sdm` §vol3.27.4.1; the AMD VMCB holds it in a qword, `apm-2`
+//!   Table B-2); the others are read and written as 64 bits (`apm-2` §vol2.6.2.5).
 //!
 //! Hyper-V synthetic MSRs, from the Hyper-V Top Level Functional Specification (`tlfs` pages in `primarysource`'s
 //! `msdocs`; `tlfs-6.0b` is Microsoft's 6.0b PDF, read from a local copy, §19 appendix C):

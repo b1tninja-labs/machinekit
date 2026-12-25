@@ -15,7 +15,7 @@ use crate::lapic::{LapicPage, PAGE_LEN, offset};
 use crate::msr;
 use crate::regs::{Gpr, Registers};
 
-/// `HV_X64_MSR_TIME_REF_COUNT`; its table entry in [`crate::msr`] is unconfirmed.
+/// `HV_X64_MSR_TIME_REF_COUNT` (`tlfs-6.0b§19`).
 const TIME_REF_COUNT: u32 = 0x4000_0020;
 
 /// Whether a path changes while a guest does nothing: the time-stamp counter, the reference counter and the APIC

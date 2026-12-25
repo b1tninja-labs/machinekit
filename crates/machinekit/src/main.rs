@@ -2,28 +2,53 @@
 //!
 //! Exit status: 0 ok, 1 the file is corrupt or past a limit, or the guest address has no translation or is not in
 //! the dump, 2 usage error or unreadable input. `diff` differs: 1 is differences, and a corrupt file is 2.
-//! `validate` follows `diff`: 1 is a blocker, and a corrupt file is 2.
+//! `validate` follows `diff`: 1 is a blocker, and a corrupt file is 2. A family this build cannot serve is 2.
 
 mod diff;
+mod families;
+#[cfg(feature = "mem")]
 mod mem;
 mod validate;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
+
+// Linked by their features; no command calls them yet.
+#[cfg(feature = "chain")]
+use machinekit_chain as _;
+#[cfg(feature = "kvm")]
+use machinekit_kvm as _;
+#[cfg(feature = "whp")]
+use machinekit_whp as _;
 
 use machinekit_core::Limits;
 use machinekit_core::container::{Container, crc32c, section_name};
 
 const USAGE: &str = "usage: machinekit inspect <file>
        machinekit validate <file> [--target <profile> [--source <profile>]] [--json]
-       machinekit diff <a> <b> [--json] [--all]
+       machinekit diff <a> <b> [--json] [--all]";
+
+#[cfg(feature = "mem")]
+const MEM_USAGE: &str = "
        machinekit mem read <file> <gpa> <len> [--base <gpa>]
        machinekit mem translate <file> <cr3> <gva> [--base <gpa>] [--mode 4level|5level|pae|32bit]
            [--maxphys <32-52>] [--vendor intel|amd] [--write] [--user] [--execute]
            [--no-nxe] [--no-wp] [--no-pse] [--no-gbyte]";
+#[cfg(not(feature = "mem"))]
+const MEM_USAGE: &str = "";
+
+fn usage() -> u8 {
+    eprintln!("{USAGE}{MEM_USAGE}");
+    2
+}
+
+fn refuse(reason: &str) -> u8 {
+    eprintln!("machinekit: {reason}");
+    2
+}
 
 /// Reads a regular file no larger than one allocation, or all of them together, may be.
 fn read_bounded(path: &Path, limits: &Limits) -> io::Result<Vec<u8>> {
@@ -95,25 +120,39 @@ fn inspect(path: &Path) -> u8 {
     }
 }
 
+fn run(command: &OsStr, rest: &[OsString]) -> u8 {
+    let takes_files = ["inspect", "diff", "validate"]
+        .iter()
+        .any(|c| command == *c)
+        || (cfg!(feature = "mem") && command == "mem");
+    if takes_files {
+        if let Some(reason) = rest.iter().find_map(|a| families::input_refusal(a)) {
+            return refuse(&reason);
+        }
+    }
+    let status = match command.to_str() {
+        Some("inspect") => match rest {
+            [path] => Some(inspect(Path::new(path))),
+            _ => None,
+        },
+        Some("diff") => diff::run(rest),
+        Some("validate") => validate::run(rest),
+        #[cfg(feature = "mem")]
+        Some("mem") => mem::run(rest),
+        _ => {
+            if let Some(reason) = families::refusal(command) {
+                return refuse(&reason);
+            }
+            None
+        }
+    };
+    status.unwrap_or_else(usage)
+}
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    ExitCode::from(match args.as_slice() {
-        [command, path] if command == "inspect" => inspect(Path::new(path)),
-        [command, rest @ ..] if command == "diff" => diff::run(rest).unwrap_or_else(|| {
-            eprintln!("{USAGE}");
-            2
-        }),
-        [command, rest @ ..] if command == "validate" => validate::run(rest).unwrap_or_else(|| {
-            eprintln!("{USAGE}");
-            2
-        }),
-        [command, rest @ ..] if command == "mem" => mem::run(rest).unwrap_or_else(|| {
-            eprintln!("{USAGE}");
-            2
-        }),
-        _ => {
-            eprintln!("{USAGE}");
-            2
-        }
+    ExitCode::from(match args.split_first() {
+        Some((command, rest)) => run(command, rest),
+        None => usage(),
     })
 }

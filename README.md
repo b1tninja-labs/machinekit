@@ -6,7 +6,8 @@ the hardware allow it. It never runs, resumes, deletes or modifies a VM.
 
 ## Status
 
-Early. Nothing reads another hypervisor's saved-state files yet, and nothing converts between formats.
+Early. Nothing reads another hypervisor's saved-state files yet. Conversion is a library over state you have already
+read; there is no command for it.
 
 | Works today | Not built |
 |---|---|
@@ -17,6 +18,7 @@ Early. Nothing reads another hypervisor's saved-state files yet, and nothing con
 | `machinekit inspect`, `validate`, `diff`, `mem read`, `mem translate` | |
 | decoding KVM state structures from bytes you supply (library only) | |
 | a checkpoint tree from a JSON export you supply (library only) | |
+| converting KVM structures, a WHP import source or `mkstate` to `mkstate` or WHP register values, with a loss report (library only) | |
 
 The Hyper-V `.vmrs`, `.vmcx` and `.vmgs` byte layouts are undocumented; `PLAN.md` says what that rules out.
 `ROADMAP.md` is the obligation matrix and the owner decisions; `docs/compatibility.md` and `docs/architecture.md`

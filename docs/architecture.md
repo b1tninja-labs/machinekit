@@ -4,11 +4,11 @@
 
 One per format family (`own.crates`).
 
-Created when the first `ROADMAP.md` row of the crate lands, not before. `machinekit`, `-core`, `-model`, `-whp`, `-mem`, `-kvm` and `-chain` exist.
+Created when the first `ROADMAP.md` row of the crate lands, not before. `machinekit`, `-core`, `-model`, `-whp`, `-mem`, `-kvm`, `-chain` and `-convert` exist.
 
 | Crate | Holds | Depends on | `unsafe` |
 |---|---|---|---|
-| `machinekit-core` | `Limits`, byte cursor, errors, `mkstate` container, the `Source`/`Sink` traits | nothing | forbidden |
+| `machinekit-core` | `Limits`, byte cursor, errors, `mkstate` container | nothing | forbidden |
 | `machinekit-model` | the neutral state model (x64 registers, MSRs, LAPIC, I/O APIC, chipset, SynIC, VMBus, device blobs), validators, diff, compatibility data | core | forbidden |
 | `machinekit-whp` | WHP partition state: register names, the state blobs, properties, `plan_import`, migration state machine; **no WHP calls** | core, model | forbidden |
 | `machinekit-xen`, `machinekit-qemu`, `machinekit-kvm` | readers (and later writers) of those families' state, mapped to the model | core, model | forbidden |
@@ -21,7 +21,8 @@ Created when the first `ROADMAP.md` row of the crate lands, not before. `machine
 
 Rules: a family crate never depends on another family crate; a family maps to and from `machinekit-model` only;
 conversions live in `machinekit-convert`. Features on the CLI and on `machinekit-convert` are named for the families
-(`whp`, `hyperv-vmrs`, `xen`, `qemu`, `kvm`, `mem`, `chain`). An embedder such as hvworker takes `machinekit-core` and
+(`whp`, `hyperv-vmrs`, `xen`, `qemu`, `kvm`, `mem`, `chain`). The CLI today is `crates/machinekit`, with features
+`whp`, `kvm`, `mem` and `chain` (default: all but `kvm`); the others get a feature with their crate. An embedder such as hvworker takes `machinekit-core` and
 `machinekit-whp` and nothing else. The first rung (M0) is `machinekit-core`; the scaffold crate becomes it.
 
 ## Layers
@@ -34,6 +35,25 @@ conversions live in `machinekit-convert`. Features on the CLI and on `machinekit
 
 Everything above the sources layer is pure: bytes in, typed values out, no clock, no filesystem, no environment.
 Tier B (`docs/formats.md` §1) enters as one more source and does not change the model above it.
+
+## Conversion
+
+`machinekit-convert` is a library with features `whp` and `kvm` (both on by default). `convert(source, target, limits)`
+returns the output, the machine in the neutral model and a report. The neutral machine is `mkstate`'s `MachineState`
+plus the I/O APIC, the two PICs, the PIT and the RTC, which `mkstate` has no section for. SynIC pages, VMBus and guest
+memory are not part of it.
+
+| Source | To `mkstate` | To WHP register values |
+|---|---|---|
+| neutral machine or `mkstate` file | chipset parts reported | APIC page, XSAVE area, blobs, sections, chipset reported |
+| WHP (`plan::ImportSource`) | registers and MSRs carried; kept registers, state blobs, properties and memory reported | the same, through the model |
+| KVM structures | registers, MSRs, APIC page, XSAVE bytes carried; the reader's gaps, CPUID entries and chipset reported | registers and MSRs carried; the rest reported |
+
+No other target has a writer: KVM (readers only), Xen, QEMU and Hyper-V saved state are refused before anything is
+read. No layout is assumed for a WHP state blob, so `XsaveState` and `InterruptControllerState2` are neither read nor
+written. A WHP processor without a register file is not written at all. MSRs are matched by index; their order is
+kept by `mkstate` and not promised by the WHP output. A report entry that carries bytes holds the value; for chipset
+parts the returned machine holds it.
 
 ## Memory
 
@@ -69,6 +89,11 @@ or a registry. The live reader (later) is a separate crate so the pure crates ca
     machinekit mem read <file> <gpa> <len>       hex dump
     machinekit mem translate <file> <cr3> <gva>  page-table walk with each level
     machinekit chain <leaf.avhdx>                parent chain and GUID check
+
+Built: `inspect`, `validate`, `diff` and `mem` (feature `mem`); the `convert` and `chain` commands are not (the
+conversion library is; see §Conversion). `machinekit <family> ...`
+for a family with no command, and any of the built commands given a `.vmrs` file, say which family is not available
+and exit 2. A `chain` command needs an AVHDX reader: `machinekit-chain` reads a JSON checkpoint export.
 
 Exit codes: 0 clean, 1 findings, 2 usage or unreadable input. `validate` and `diff` report a corrupt file or a
 limit as 2. In `validate`, warnings and `unknown` findings do not change the exit status. `--json` output through a sibling JSON crate if the fit
