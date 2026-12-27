@@ -1,8 +1,8 @@
 //! KVM structures to the neutral model, by `machinekit_kvm::map`, with its account.
 
-use machinekit_core::{Error, Limits, Result};
+use machinekit_core::{Limits, Result};
 use machinekit_kvm::map::Vcpu;
-use machinekit_kvm::{Cpuid, CpuidEntry, Gap, GapKind, Irqchip, IrqchipBody, PitState, Xcr};
+use machinekit_kvm::{Cpuid, CpuidEntry, Gap, GapKind, Irqchip, IrqchipBody, PitState};
 
 use crate::report::{Account, At, Item, LossKind, Stage};
 use crate::{Machine, invalid};
@@ -73,14 +73,6 @@ pub(crate) fn read(source: &KvmSource, limits: &Limits, account: &mut Account) -
         irqchips,
         pit,
     } = source;
-    let count = vcpus.len() as u64;
-    if count > limits.max_count {
-        return Err(Error::Limit {
-            limit: "max_count",
-            value: count,
-            max: limits.max_count,
-        });
-    }
     let mut order: Vec<&KvmVcpu> = vcpus.iter().collect();
     order.sort_by_key(|v| v.index);
     if order.windows(2).any(|w| w[0].index == w[1].index) {
@@ -97,9 +89,11 @@ pub(crate) fn read(source: &KvmSource, limits: &Limits, account: &mut Account) -
         let at = At::Vp(*index);
         let mapped = state.to_model(*index, limits)?;
         gaps(account, at, &mapped.gaps, None)?;
-        unused_xcrs(state, at, account)?;
+        absent_structures(state, at, account)?;
         if let Some(cpuid) = cpuid {
             read_cpuid(cpuid, at, account)?;
+        } else {
+            absent(account, at, "cpuid")?;
         }
         machine.state.vps.push(mapped.vp);
     }
@@ -137,24 +131,60 @@ pub(crate) fn read(source: &KvmSource, limits: &Limits, account: &mut Account) -
         machine.pit = Some(channels);
         gaps(account, At::Machine, &found, None)?;
     }
+    for (item, present) in [
+        (Item::PicMaster, machine.pic_master.is_some()),
+        (Item::PicSlave, machine.pic_slave.is_some()),
+        (Item::IoApic, machine.ioapic.is_some()),
+        (Item::Pit, machine.pit.is_some()),
+    ] {
+        if !present {
+            account.add(Stage::Source, At::Machine, item, LossKind::NotSupplied, &[])?;
+        }
+    }
     Ok(machine)
 }
 
-/// The reader reports the slots in use; a slot past `nr_xcrs` that is not zero is reported here.
-fn unused_xcrs(state: &Vcpu, at: At, account: &mut Account) -> Result<()> {
-    let Some(x) = &state.xcrs else {
-        return Ok(());
-    };
-    for (i, slot) in (0..).zip(&x.xcrs) {
-        let Xcr {
-            xcr,
-            reserved,
-            value,
-        } = *slot;
-        if i >= x.nr_xcrs && (xcr != 0 || reserved != 0 || value != 0) {
-            let mut bytes = words(&[xcr, reserved]);
-            bytes.extend(value.to_le_bytes());
-            extra(account, at, "xcrs.unused_slot", i, &bytes)?;
+fn absent(account: &mut Account, at: At, name: &'static str) -> Result<()> {
+    let item = Item::Field { name, index: 0 };
+    account.add(Stage::Source, at, item, LossKind::NotSupplied, &[])
+}
+
+/// The reader maps what it is given; which structures were not given is said here, one entry each.
+fn absent_structures(state: &Vcpu, at: At, account: &mut Account) -> Result<()> {
+    // Exhaustive, so that a new structure cannot be left out without a decision.
+    let Vcpu {
+        regs,
+        sregs,
+        sregs2,
+        debugregs,
+        msrs,
+        lapic,
+        xsave,
+        xcrs,
+        fpu,
+        events,
+        mp_state,
+    } = state;
+    let no_sregs = sregs.is_none() && sregs2.is_none();
+    for (name, missing) in [
+        // With special registers and no general ones the reader says so itself.
+        ("regs", regs.is_none() && no_sregs),
+        ("sregs", no_sregs),
+        // With a register file the reader says so itself.
+        (
+            "debugregs",
+            debugregs.is_none() && (regs.is_none() || no_sregs),
+        ),
+        ("msrs", msrs.is_none()),
+        ("lapic", lapic.is_none()),
+        ("xsave", xsave.is_none()),
+        ("xcrs", xcrs.is_none()),
+        ("fpu", fpu.is_none()),
+        ("events", events.is_none()),
+        ("mp_state", mp_state.is_none()),
+    ] {
+        if missing {
+            absent(account, at, name)?;
         }
     }
     Ok(())

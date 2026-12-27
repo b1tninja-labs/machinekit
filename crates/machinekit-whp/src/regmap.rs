@@ -592,6 +592,57 @@ mod tests {
         assert_eq!(seen.len(), 16 + 8 + 17 + 2);
     }
 
+    /// Written out from the sources the module cites, not computed from register codes.
+    #[test]
+    #[rustfmt::skip]
+    fn unlisted_msr_addresses_are_pinned_by_name() {
+        let expected = std::collections::BTreeMap::from([
+            ("WHvX64RegisterMsrMtrrPhysBase8", 0x210), ("WHvX64RegisterMsrMtrrPhysMask8", 0x211),
+            ("WHvX64RegisterMsrMtrrPhysBase9", 0x212), ("WHvX64RegisterMsrMtrrPhysMask9", 0x213),
+            ("WHvX64RegisterMsrMtrrPhysBaseA", 0x214), ("WHvX64RegisterMsrMtrrPhysMaskA", 0x215),
+            ("WHvX64RegisterMsrMtrrPhysBaseB", 0x216), ("WHvX64RegisterMsrMtrrPhysMaskB", 0x217),
+            ("WHvX64RegisterMsrMtrrPhysBaseC", 0x218), ("WHvX64RegisterMsrMtrrPhysMaskC", 0x219),
+            ("WHvX64RegisterMsrMtrrPhysBaseD", 0x21A), ("WHvX64RegisterMsrMtrrPhysMaskD", 0x21B),
+            ("WHvX64RegisterMsrMtrrPhysBaseE", 0x21C), ("WHvX64RegisterMsrMtrrPhysMaskE", 0x21D),
+            ("WHvX64RegisterMsrMtrrPhysBaseF", 0x21E), ("WHvX64RegisterMsrMtrrPhysMaskF", 0x21F),
+            ("WHvX64RegisterBndcfgs", 0xD90),
+            ("WHvX64RegisterMCount", 0xE7),
+            ("WHvX64RegisterACount", 0xE8),
+            ("WHvX64RegisterTsxCtrl", 0x122),
+            ("WHvX64RegisterUmwaitControl", 0xE1),
+            ("WHvX64RegisterXfd", 0x1C4),
+            ("WHvX64RegisterXfdErr", 0x1C5),
+            ("WHvX64RegisterIa32FeatureControl", 0x3A),
+            ("WHvX64RegisterIa32VmxBasic", 0x480),
+            ("WHvX64RegisterIa32VmxPinbasedCtls", 0x481),
+            ("WHvX64RegisterIa32VmxProcbasedCtls", 0x482),
+            ("WHvX64RegisterIa32VmxExitCtls", 0x483),
+            ("WHvX64RegisterIa32VmxEntryCtls", 0x484),
+            ("WHvX64RegisterIa32VmxMisc", 0x485),
+            ("WHvX64RegisterIa32VmxCr0Fixed0", 0x486),
+            ("WHvX64RegisterIa32VmxCr0Fixed1", 0x487),
+            ("WHvX64RegisterIa32VmxCr4Fixed0", 0x488),
+            ("WHvX64RegisterIa32VmxCr4Fixed1", 0x489),
+            ("WHvX64RegisterIa32VmxVmcsEnum", 0x48A),
+            ("WHvX64RegisterIa32VmxProcbasedCtls2", 0x48B),
+            ("WHvX64RegisterIa32VmxEptVpidCap", 0x48C),
+            ("WHvX64RegisterIa32VmxTruePinbasedCtls", 0x48D),
+            ("WHvX64RegisterIa32VmxTrueProcbasedCtls", 0x48E),
+            ("WHvX64RegisterIa32VmxTrueExitCtls", 0x48F),
+            ("WHvX64RegisterIa32VmxTrueEntryCtls", 0x490),
+            ("WHvX64RegisterAmdVmHsavePa", 0xC001_0117),
+            ("WHvX64RegisterAmdVmCr", 0xC001_0114),
+        ]);
+        let got: std::collections::BTreeMap<&str, u32> = REGISTERS
+            .iter()
+            .filter_map(|row| match kept_reason(RegisterName(row.code)) {
+                Some(KeptReason::UnlistedMsr(index)) => Some((row.name, index)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(got, expected);
+    }
+
     #[test]
     fn msr_indices_match_the_model_table() {
         for row in REGISTERS {

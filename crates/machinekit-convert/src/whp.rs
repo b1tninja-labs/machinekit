@@ -1,16 +1,24 @@
 //! WHP partition state to the neutral model, and the model to WHP register values.
 //!
-//! Registers go through `machinekit_whp::regmap`. No page states the layout of a state blob
-//! (`machinekit_whp::statetypes`), so no blob is read or written here: the APIC page and the XSAVE area of the model
-//! are not turned into `InterruptControllerState2` or `XsaveState`, nor back.
+//! Registers go through `machinekit_whp::regmap` and state blobs through `machinekit_whp::blobs`. Reading, the two
+//! `SynIC` pages and the XSAVE area are carried into the model, each on the inference that the blob has the published
+//! layout; a blob that does not decode, or has no published layout, is reported with its bytes. Writing, no blob is
+//! produced: the APIC page and the XSAVE area of the model are reported, not turned into WHP state.
 
-use machinekit_core::{Limits, Result};
-use machinekit_model::codec::{MachineState, VpState};
+use std::collections::BTreeMap;
+
+use machinekit_core::{Error, Limits, Result};
+use machinekit_model::codec::{
+    BLOB_SYNIC_EVENT_FLAG_PAGE, BLOB_SYNIC_MESSAGE_PAGE, Blob, MachineState, VpState,
+};
 use machinekit_model::msr::{self, MsrSet, MsrValue};
 use machinekit_model::regs::{Registers, Segment, SegmentAttributes, TableRegister};
+use machinekit_model::xsave::Format;
+use machinekit_whp::blobs::StateBlob;
 use machinekit_whp::plan::{GpaRange, ImportSource, VpImport};
 use machinekit_whp::props::{CpuidResult, PartitionProperties, code};
 use machinekit_whp::regmap::{self, Register, VpRegisters};
+use machinekit_whp::statetypes::StateType;
 
 use crate::report::{Account, At, Item, LossKind, Stage};
 use crate::{Machine, invalid};
@@ -20,6 +28,10 @@ const TSC_DEADLINE: u32 = 0x6E0;
 
 const NAMES: &str =
     "a WHP register holds the MSR or model field of the same name (inferred; no page states it)";
+const PAGES: &str =
+    "a WHP SynIC page blob is the 4096-byte page the TLFS describes (inferred; no page states it)";
+const XSAVE: &str = "the WHP XsaveState blob is an XSAVE area (inferred; no page states it)";
+const COMPACTED: &str = "an XSAVE area from WHP is in the compacted format and is kept that way";
 const ORDER: &str = "WHP applies the registers of one set call in array order (no page states it)";
 
 /// The registers to set on one virtual processor, in order.
@@ -35,7 +47,11 @@ fn le(words: &[u64]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
-pub(crate) fn read(source: &ImportSource, account: &mut Account) -> Result<Machine> {
+pub(crate) fn read(
+    source: &ImportSource,
+    limits: &Limits,
+    account: &mut Account,
+) -> Result<Machine> {
     // Exhaustive, so that a new field cannot be left out without a decision.
     let ImportSource {
         properties,
@@ -74,21 +90,82 @@ pub(crate) fn read(source: &ImportSource, account: &mut Account) -> Result<Machi
         for (name, value) in kept {
             no_home(account, at, Item::WhpRegister(name.0), value)?;
         }
-        for (kind, blob) in states {
-            let item = Item::WhpState(kind.code());
-            account.add(Stage::Source, at, item, LossKind::NoLayout, blob)?;
-        }
-        state.vps.push(VpState {
+        let mut out = VpState {
             index: *index,
             registers: Some(registers.clone()),
             msrs: (!msrs.entries().is_empty()).then(|| msrs.clone()),
             ..VpState::default()
-        });
+        };
+        read_states(at, states, &mut out, limits, account)?;
+        state.vps.push(out);
     }
     Ok(Machine {
         state,
         ..Machine::default()
     })
+}
+
+/// Carries the blobs the model has a place for. Every blob has one entry: what it was carried as an assumption, or
+/// why it was not.
+fn read_states(
+    at: At,
+    states: &[(StateType, Vec<u8>)],
+    vp: &mut VpState,
+    limits: &Limits,
+    account: &mut Account,
+) -> Result<()> {
+    let mut seen: BTreeMap<u32, &[u8]> = BTreeMap::new();
+    for (kind, bytes) in states {
+        let item = Item::WhpState(kind.code());
+        if let Some(first) = seen.get(&kind.code()) {
+            let (loss, copy): (_, &[u8]) = if *first == bytes.as_slice() {
+                (LossKind::Folded, &[])
+            } else {
+                (LossKind::Conflict, bytes)
+            };
+            account.add(Stage::Source, at, item, loss, copy)?;
+            continue;
+        }
+        seen.insert(kind.code(), bytes);
+        let decoded = match StateBlob::decode(*kind, bytes, limits) {
+            Ok(decoded) => Some(decoded),
+            Err(e @ Error::Limit { .. }) => return Err(e),
+            // Not the inferred layout after all.
+            Err(_) => None,
+        };
+        let assumption = match &decoded {
+            Some(StateBlob::MessagePage(page)) => {
+                vp.blobs.push(Blob {
+                    kind: BLOB_SYNIC_MESSAGE_PAGE,
+                    bytes: page.as_bytes().to_vec(),
+                });
+                PAGES
+            }
+            Some(StateBlob::EventFlagPage(page)) => {
+                vp.blobs.push(Blob {
+                    kind: BLOB_SYNIC_EVENT_FLAG_PAGE,
+                    bytes: page.as_bytes().to_vec(),
+                });
+                PAGES
+            }
+            Some(StateBlob::Xsave(area)) => {
+                vp.xsave = Some(area.as_bytes().to_vec());
+                if area.header().format() == Format::Compacted {
+                    account.assume(COMPACTED);
+                }
+                XSAVE
+            }
+            Some(StateBlob::Opaque { .. }) | None => {
+                account.add(Stage::Source, at, item, LossKind::NoLayout, bytes)?;
+                continue;
+            }
+        };
+        account.assume(assumption);
+        account.add(Stage::Source, at, item, LossKind::Assumed, &[])?;
+    }
+    // `mkstate` wants blobs in ascending kind order.
+    vp.blobs.sort_by_key(|blob| blob.kind);
+    Ok(())
 }
 
 fn no_home(account: &mut Account, at: At, item: Item, bytes: &[u8]) -> Result<()> {
@@ -275,13 +352,22 @@ fn write_vp(
         kept: Vec::new(),
     })?;
 
+    // Read the values back, so that whatever a WHP register cannot hold is seen without a list of cases.
+    let back = regmap::import_bounded(&export.registers, limits)?;
+
+    // One pass over each list: `MsrSet::get` scans, and a hostile file can hold a very long list.
+    let first = first_values(set.entries());
+    let written = first_values(back.msrs.entries());
     for entry in &export.unexported {
         let saved = msr::info(entry.index).is_some_and(|i| i.saved);
         let kind = if !saved {
             LossKind::NotState
-        } else if set.get(entry.index) != Some(entry.value) {
+        } else if first.get(&entry.index) != Some(&entry.value) {
             // A later entry for an index that was written with another value.
             LossKind::Conflict
+        } else if written.get(&entry.index) == Some(&entry.value) {
+            // A repeat of a value that was written.
+            LossKind::Folded
         } else {
             LossKind::NoHome
         };
@@ -289,8 +375,6 @@ fn write_vp(
         account.target(at, Item::Msr(entry.index), kind, &bytes)?;
     }
 
-    // Read the values back, so that whatever a WHP register cannot hold is seen without a list of cases.
-    let back = regmap::import_bounded(&export.registers, limits)?;
     differences(at, registers, &back.registers, account)?;
 
     let written = |index| back.msrs.get(index);
@@ -305,6 +389,15 @@ fn write_vp(
         account.target(at, Item::Msr(TSC_DEADLINE), LossKind::NotPreserved, &bytes)?;
     }
     Ok(export.registers)
+}
+
+/// The first value of each index, which is what [`MsrSet::get`] returns.
+fn first_values(entries: &[MsrValue]) -> BTreeMap<u32, u64> {
+    let mut out = BTreeMap::new();
+    for entry in entries {
+        out.entry(entry.index).or_insert(entry.value);
+    }
+    out
 }
 
 /// Accounts for every part of `a` that `b` does not hold.

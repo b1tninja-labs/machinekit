@@ -102,6 +102,7 @@ const EXPECTED: &[Row] = &[
     (0x4000_0003, "HV_X64_MSR_RESET", 64, Hv, Trigger),
     (0x4000_0010, "HV_X64_MSR_VP_RUNTIME", 64, Hv, ReadOnly),
     (0x4000_0020, "HV_X64_MSR_TIME_REF_COUNT", 64, Hv, ReadOnly),
+    // Exception: TLFS 6.0b appendix C marks 0x40000021 R; its §12.7 makes the fields read/write, so it is saved.
     (0x4000_0021, "HV_X64_MSR_REFERENCE_TSC", 64, Hv, Saved),
     (0x4000_0022, "HV_X64_MSR_TSC_FREQUENCY", 64, Hv, ReadOnly),
     (0x4000_0023, "HV_X64_MSR_APIC_FREQUENCY", 64, Hv, ReadOnly),

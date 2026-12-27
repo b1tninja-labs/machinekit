@@ -7,6 +7,7 @@ name = "machinekit"
 version = "0.1.0"
 dependencies = [
  "machinekit-chain",
+ "machinekit-convert",
  "machinekit-core",
  "machinekit-kvm",
  "machinekit-mem",

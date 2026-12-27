@@ -13,10 +13,10 @@ Created when the first `ROADMAP.md` row of the crate lands, not before. `machine
 | `machinekit-whp` | WHP partition state: register names, the state blobs, properties, `plan_import`, migration state machine; **no WHP calls** | core, model | forbidden |
 | `machinekit-xen`, `machinekit-qemu`, `machinekit-kvm` | readers (and later writers) of those families' state, mapped to the model | core, model | forbidden |
 | `machinekit-hyperv-vmrs` | the trait and parsing for Hyper-V saved state; the real adapter over the dump-provider API is a **separate package outside this workspace** | core, model | forbidden (adapter: allowed, separate) |
-| `machinekit-mem` | `GuestMemory`, flat/sparse, crash-dump/ELF-core/LiME readers, GVA translation | core | forbidden |
+| `machinekit-mem` | `GuestMemory`, flat/sparse, ELF-core reader, GVA translation (crash-dump and LiME readers are not built) | core | forbidden |
 | `machinekit-chain` | VHDX/AVHDX chain and checkpoint tree over `vhdkit` | core | forbidden |
 | `machinekit-convert` | conversions between families through the model | core, model, families by feature | forbidden |
-| `machinekit-cli` | the `machinekit` binary | everything, by feature | forbidden |
+| `machinekit` (`crates/machinekit`) | the command line | core, model, and the crates its features name | forbidden |
 | `machinekit-live` (later, `own.live`) | read-only live WHP reader | core | may need `unsafe`; or reuse the consumer's bindings |
 
 Rules: a family crate never depends on another family crate; a family maps to and from `machinekit-model` only;
@@ -41,17 +41,20 @@ Tier B (`docs/formats.md` §1) enters as one more source and does not change the
 `machinekit-convert` is a library with features `whp` and `kvm` (both on by default). `convert(source, target, limits)`
 returns the output, the machine in the neutral model and a report. The neutral machine is `mkstate`'s `MachineState`
 plus the I/O APIC, the two PICs, the PIT and the RTC, which `mkstate` has no section for. SynIC pages, VMBus and guest
-memory are not part of it.
+memory are not part of it; the two SynIC pages ride along as `mkstate` blobs of kinds 3 and 4. `limits` are applied to the
+whole input before any of it is converted.
 
 | Source | To `mkstate` | To WHP register values |
 |---|---|---|
 | neutral machine or `mkstate` file | chipset parts reported | APIC page, XSAVE area, blobs, sections, chipset reported |
-| WHP (`plan::ImportSource`) | registers and MSRs carried; kept registers, state blobs, properties and memory reported | the same, through the model |
+| WHP (`plan::ImportSource`) | registers, MSRs, SynIC pages and XSAVE area carried; kept registers, other state blobs, properties and memory reported | the same, through the model |
 | KVM structures | registers, MSRs, APIC page, XSAVE bytes carried; the reader's gaps, CPUID entries and chipset reported | registers and MSRs carried; the rest reported |
 
 No other target has a writer: KVM (readers only), Xen, QEMU and Hyper-V saved state are refused before anything is
-read. No layout is assumed for a WHP state blob, so `XsaveState` and `InterruptControllerState2` are neither read nor
-written. A WHP processor without a register file is not written at all. MSRs are matched by index; their order is
+read. A structure or chip a KVM source does not supply is a `NotSupplied` entry. No page gives a layout for any WHP state
+blob. `machinekit_whp::blobs` reads the SynIC pages and `XsaveState` on the inference that they have the published
+layouts, and the report says so; `SynicTimerState`, `InterruptControllerState2` and `NestedState` stay bytes. No state
+blob is written. A WHP processor without a register file is not written at all. MSRs are matched by index; their order is
 kept by `mkstate` and not promised by the WHP output. A report entry that carries bytes holds the value; for chipset
 parts the returned machine holds it.
 
@@ -59,6 +62,12 @@ parts the returned machine holds it.
 
 `GuestMemory` reads a guest-physical range and reports holes; flat-dump and sparse-range implementations live in
 `machinekit-mem`, with guest-virtual translation over the trait.
+
+`ElfCoreMemory` reads an ELF core file from the caller's bytes. `p_paddr` of each `PT_LOAD` header is taken as the
+guest-physical address, which is assumed: the gABI leaves core file contents unspecified, and nothing in a file says
+whether it is a dump of physical memory or of a process. Bytes a segment has in memory but not in the file are holes.
+Segments whose physical ranges overlap are refused. No CLI command uses the reader yet. There is no reader for Windows
+crash dumps or LiME files, for want of a layout to cite (`ROADMAP.md` M8).
 
 ## Bounds
 
@@ -75,9 +84,10 @@ This is the habit of the sibling Rust readers (`vhdkit`, `cabkit`); `vhdkit` is 
 
 ## Read-only
 
-No function in the library opens a file for writing. `convert` writes a *new* output through a caller-supplied sink, to a
-path the caller names, and refuses to write over its input. No code path touches a Hyper-V service, WMI, a VM directory
-or a registry. The live reader (later) is a separate crate so the pure crates can be audited as having no I/O.
+No function in the library opens a file for writing: `machinekit-convert` returns bytes. The one command that writes a
+file is `machinekit convert` (§CLI), to a path the caller names, and it refuses to write over its input. No code path
+touches a Hyper-V service, WMI, a VM directory or a registry. The live reader (later) is a separate crate so the pure
+crates can be audited as having no I/O.
 
 ## CLI (draft)
 
@@ -85,19 +95,36 @@ or a registry. The live reader (later) is a separate crate so the pure crates ca
     machinekit validate <file> [--target <profile> [--source <profile>]] [--json]
                                                  all findings; exit 1 if any blocker
     machinekit diff <a> <b> [--json]             field-level differences
-    machinekit convert <in> --to mkstate <out>   only for formats whose layout is established
+    machinekit convert <in> --to mkstate <out> [--force] [--json]
+                                                 only for formats whose layout is established
     machinekit mem read <file> <gpa> <len>       hex dump
     machinekit mem translate <file> <cr3> <gva>  page-table walk with each level
     machinekit chain <leaf.avhdx>                parent chain and GUID check
 
-Built: `inspect`, `validate`, `diff` and `mem` (feature `mem`); the `convert` and `chain` commands are not (the
-conversion library is; see §Conversion). `machinekit <family> ...`
+Built: `inspect`, `validate`, `diff`, `convert` and `mem` (feature `mem`); the `chain` command is not. `machinekit <family> ...`
 for a family with no command, and any of the built commands given a `.vmrs` file, say which family is not available
 and exit 2. A `chain` command needs an AVHDX reader: `machinekit-chain` reads a JSON checkpoint export.
 
 Exit codes: 0 clean, 1 findings, 2 usage or unreadable input. `validate` and `diff` report a corrupt file or a
 limit as 2. In `validate`, warnings and `unknown` findings do not change the exit status. `--json` output through a sibling JSON crate if the fit
 check passes; otherwise hand-written (row to be added).
+
+`convert` reads an `mkstate` file and writes a new one in this project's canonical layout (sections 3, 4 and 5 first,
+then the others in their order, bodies with no gaps; bytes of the input that belong to no section are not kept). It
+is the only input and the only target: the other sources of `machinekit-convert` have no file form, its WHP target is
+register values, and `--to whp`, `kvm`, `xen`, `qemu` or `hyperv-vmrs` is refused by name. It works with every feature
+set. It prints the loss report, one line per entry and a summary, or with `--json` one object (`input`, `output`, `to`,
+`length`, `entries`, `assumptions`, `losses`). It exits 0 when nothing was lost, 1 when the output **was written** and
+the report has a loss (`LossKind::is_loss`; notes such as `Assumed` do not count), and 2, with no output written, for
+a usage error, an unreadable or corrupt input, a limit, a refused destination or a failed write or report. No `mkstate`
+input loses anything today, so the command does not yet exit 1.
+
+The input is never written over, `--force` or not: an output that resolves to the same path, or is the same file
+(device and inode on Unix; on Windows, where stable `std` has no file id, the same size, creation time and write time),
+is refused. Any other existing output is refused without `--force`; a directory is always refused. The output is
+written under a temporary name in its directory and then linked (with `--force`, renamed) into place, so a symbolic or
+hard link at the destination is replaced and the file it named is left alone. On a file system without hard links the
+output is created directly, and removed again if that write fails.
 
 ## Diff
 

@@ -128,6 +128,62 @@ pub struct Placed {
     pub len: usize,
 }
 
+/// The 64-byte XSAVE header, checked as far as it can be without CPUID data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XsaveHeader {
+    /// Components that are not in their initial state.
+    pub xstate_bv: u64,
+    /// The raw `XCOMP_BV`, format bit included.
+    pub xcomp_bv: u64,
+}
+
+impl XsaveHeader {
+    /// Reads the header of an area that starts at the first byte of `bytes`.
+    ///
+    /// The extended region is not looked at, so its length is not checked; [`XsaveArea::parse`] does that.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Truncated`] if `bytes` is shorter than the legacy region and header, or [`Error::Invalid`] for a
+    /// header `XRSTOR` would fault on.
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        let mut cursor = Cursor::new(bytes, 0);
+        cursor.take("xsave legacy region", LEGACY_LEN)?;
+        let xstate_bv = cursor.u64("XSTATE_BV")?;
+        let xcomp_bv = cursor.u64("XCOMP_BV")?;
+        let reserved = cursor.take("xsave header reserved", HEADER_LEN - 16)?;
+
+        if xstate_bv & COMPACTED != 0 {
+            return Err(invalid("XSTATE_BV", 512, "bit 63 is not a state component"));
+        }
+        if xcomp_bv & COMPACTED != 0 {
+            if reserved.iter().any(|&b| b != 0) {
+                return Err(invalid("xsave header reserved", 528, "not zero"));
+            }
+            if xstate_bv & !xcomp_bv != 0 {
+                return Err(invalid("XSTATE_BV", 512, "sets a bit XCOMP_BV does not"));
+            }
+        } else if xcomp_bv != 0 || reserved[..8].iter().any(|&b| b != 0) {
+            // The standard form of XRSTOR faults on any nonzero byte of 23:8.
+            return Err(invalid("XCOMP_BV", 520, "header bytes 23:8 not zero"));
+        }
+        Ok(Self {
+            xstate_bv,
+            xcomp_bv,
+        })
+    }
+
+    /// Standard or compacted.
+    #[must_use]
+    pub fn format(self) -> Format {
+        if self.xcomp_bv & COMPACTED == 0 {
+            Format::Standard
+        } else {
+            Format::Compacted
+        }
+    }
+}
+
 /// A validated XSAVE area. The bytes are kept as given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XsaveArea {
@@ -167,29 +223,15 @@ impl XsaveArea {
     pub fn parse(bytes: &[u8], cpuid: &XsaveCpuid, limits: &Limits) -> Result<Self> {
         let len = bytes.len() as u64;
         check("max_input", len, limits.max_input)?;
-        let mut cursor = Cursor::new(bytes, 0);
-        cursor.take("xsave legacy region", LEGACY_LEN)?;
-        let xstate_bv = cursor.u64("XSTATE_BV")?;
-        let xcomp_bv = cursor.u64("XCOMP_BV")?;
-        let reserved = cursor.take("xsave header reserved", HEADER_LEN - 16)?;
-
-        if xstate_bv & COMPACTED != 0 {
-            return Err(invalid("XSTATE_BV", 512, "bit 63 is not a state component"));
-        }
-        let (present, compacted) = if xcomp_bv & COMPACTED != 0 {
-            if reserved.iter().any(|&b| b != 0) {
-                return Err(invalid("xsave header reserved", 528, "not zero"));
-            }
-            if xstate_bv & !xcomp_bv != 0 {
-                return Err(invalid("XSTATE_BV", 512, "sets a bit XCOMP_BV does not"));
-            }
-            (xcomp_bv & !COMPACTED, true)
+        let XsaveHeader {
+            xstate_bv,
+            xcomp_bv,
+        } = XsaveHeader::parse(bytes)?;
+        let compacted = xcomp_bv & COMPACTED != 0;
+        let present = if compacted {
+            xcomp_bv & !COMPACTED
         } else {
-            // The standard form of XRSTOR faults on any nonzero byte of 23:8.
-            if xcomp_bv != 0 || reserved[..8].iter().any(|&b| b != 0) {
-                return Err(invalid("XCOMP_BV", 520, "header bytes 23:8 not zero"));
-            }
-            (xstate_bv, false)
+            xstate_bv
         };
 
         let mut budget = Budget::new(limits);

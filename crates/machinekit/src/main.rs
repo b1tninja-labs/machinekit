@@ -2,8 +2,10 @@
 //!
 //! Exit status: 0 ok, 1 the file is corrupt or past a limit, or the guest address has no translation or is not in
 //! the dump, 2 usage error or unreadable input. `diff` differs: 1 is differences, and a corrupt file is 2.
-//! `validate` follows `diff`: 1 is a blocker, and a corrupt file is 2. A family this build cannot serve is 2.
+//! `validate` follows `diff`: 1 is a blocker, and a corrupt file is 2. So does `convert`: 1 is an output written with a
+//! loss, and 2 writes nothing. A family this build cannot serve is 2.
 
+mod convert;
 mod diff;
 mod families;
 #[cfg(feature = "mem")]
@@ -29,7 +31,8 @@ use machinekit_core::container::{Container, crc32c, section_name};
 
 const USAGE: &str = "usage: machinekit inspect <file>
        machinekit validate <file> [--target <profile> [--source <profile>]] [--json]
-       machinekit diff <a> <b> [--json] [--all]";
+       machinekit diff <a> <b> [--json] [--all]
+       machinekit convert <in> --to mkstate <out> [--force] [--json]";
 
 #[cfg(feature = "mem")]
 const MEM_USAGE: &str = "
@@ -121,7 +124,7 @@ fn inspect(path: &Path) -> u8 {
 }
 
 fn run(command: &OsStr, rest: &[OsString]) -> u8 {
-    let takes_files = ["inspect", "diff", "validate"]
+    let takes_files = ["inspect", "diff", "validate", "convert"]
         .iter()
         .any(|c| command == *c)
         || (cfg!(feature = "mem") && command == "mem");
@@ -135,6 +138,7 @@ fn run(command: &OsStr, rest: &[OsString]) -> u8 {
             [path] => Some(inspect(Path::new(path))),
             _ => None,
         },
+        Some("convert") => convert::run(rest),
         Some("diff") => diff::run(rest),
         Some("validate") => validate::run(rest),
         #[cfg(feature = "mem")]

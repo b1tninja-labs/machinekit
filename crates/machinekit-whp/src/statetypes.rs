@@ -1,7 +1,8 @@
 //! x64 `WHV_VIRTUAL_PROCESSOR_STATE_TYPE` values and the size rules of get and set.
 //!
 //! `docs/notes-whp-state.md` section 2.2 (anchor tag L). No page states a blob's size or
-//! layout, so blobs are opaque: a size is learned from a get and repeated to a set.
+//! layout: a size is learned from a get and repeated to a set. What is decoded anyway, and on what inference, is
+//! in [`crate::blobs`].
 
 use machinekit_core::{Error, Limits, Result};
 

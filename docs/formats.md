@@ -95,7 +95,8 @@ Zero fields are checked.
   six zero bytes; `u64` CR0, CR2, CR3, CR4, CR8, DR0 to DR3, DR6, DR7, EFER.
 - Section 4 record: `u32` VP index, `u32` kind, `u64` length, then the bytes. Records ascend by (VP, kind). Kind 1 is
   the 4096-byte xAPIC register page; kind 2 is an XSAVE area, stored unchecked because checking it needs CPUID data.
-  These kind numbers are this project's, not WHP's state type numbers. Other kinds are kept.
+  Kind 3 is a 4096-byte SynIC message page and kind 4 a 4096-byte SynIC event-flag page; the reader keeps both as
+  bytes. These kind numbers are this project's, not WHP's state type numbers. Other kinds are kept.
 - Section 5 record: `u32` VP index, `u32` count, then per MSR `u32` index, `u32` zero, `u64` value. Order and repeated
   indices are kept. Records of sections 3 and 5 ascend by VP index.
 

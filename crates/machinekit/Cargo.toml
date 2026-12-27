@@ -18,6 +18,8 @@ chain = ["dep:machinekit-chain"]
 
 [dependencies]
 machinekit-chain = { path = "../machinekit-chain", optional = true }
+# `mkstate` conversion needs no family, so none of its features is asked for.
+machinekit-convert = { path = "../machinekit-convert", default-features = false }
 machinekit-core = { path = "../machinekit-core" }
 machinekit-kvm = { path = "../machinekit-kvm", optional = true }
 machinekit-mem = { path = "../machinekit-mem", optional = true }

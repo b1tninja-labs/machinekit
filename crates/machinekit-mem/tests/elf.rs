@@ -1,0 +1,361 @@
+//! ELF core files built by hand from the gABI field order, including malformed ones. No producer's file is used.
+
+use machinekit_core::{Error, Limits};
+use machinekit_mem::{ElfCoreMemory, GuestMemory, Hole};
+
+/// One program header and the file bytes it points to.
+#[derive(Clone, Copy)]
+struct Seg {
+    kind: u32,
+    paddr: u64,
+    data: &'static [u8],
+    memsz: u64,
+}
+
+const fn load(paddr: u64, data: &'static [u8], memsz: u64) -> Seg {
+    Seg {
+        kind: 1,
+        paddr,
+        data,
+        memsz,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Form {
+    wide: bool,
+    big: bool,
+}
+
+const FORMS: [Form; 4] = [
+    Form {
+        wide: true,
+        big: false,
+    },
+    Form {
+        wide: true,
+        big: true,
+    },
+    Form {
+        wide: false,
+        big: false,
+    },
+    Form {
+        wide: false,
+        big: true,
+    },
+];
+const LE64: Form = FORMS[0];
+
+impl Form {
+    fn put(self, out: &mut Vec<u8>, value: u64, width: usize) {
+        if self.big {
+            out.extend_from_slice(&value.to_be_bytes()[8 - width..]);
+        } else {
+            out.extend_from_slice(&value.to_le_bytes()[..width]);
+        }
+    }
+
+    fn word(self) -> usize {
+        if self.wide { 8 } else { 4 }
+    }
+
+    fn ehsize(self) -> usize {
+        if self.wide { 64 } else { 52 }
+    }
+
+    fn phsize(self) -> usize {
+        if self.wide { 56 } else { 32 }
+    }
+
+    /// Header, program headers, then each segment's bytes in order.
+    fn core(self, segments: &[Seg]) -> Vec<u8> {
+        let w = self.word();
+        let mut out = b"\x7fELF".to_vec();
+        out.extend([
+            if self.wide { 2 } else { 1 },
+            if self.big { 2 } else { 1 },
+            1,
+        ]);
+        out.resize(16, 0);
+        self.put(&mut out, 4, 2); // e_type
+        self.put(&mut out, 62, 2); // e_machine
+        self.put(&mut out, 1, 4); // e_version
+        self.put(&mut out, 0, w); // e_entry
+        self.put(&mut out, self.ehsize() as u64, w); // e_phoff
+        self.put(&mut out, 0, w); // e_shoff
+        self.put(&mut out, 0, 4); // e_flags
+        self.put(&mut out, self.ehsize() as u64, 2);
+        self.put(&mut out, self.phsize() as u64, 2);
+        self.put(&mut out, segments.len() as u64, 2);
+        self.put(&mut out, 0, 6); // e_shentsize, e_shnum, e_shstrndx
+        assert_eq!(out.len(), self.ehsize());
+        let mut offset = self.ehsize() + segments.len() * self.phsize();
+        for s in segments {
+            self.put(&mut out, u64::from(s.kind), 4);
+            if self.wide {
+                self.put(&mut out, 6, 4); // p_flags
+            }
+            self.put(&mut out, offset as u64, w);
+            self.put(&mut out, 0xDEAD_0000, w); // p_vaddr, which must not be used
+            self.put(&mut out, s.paddr, w);
+            self.put(&mut out, s.data.len() as u64, w);
+            self.put(&mut out, s.memsz, w);
+            if !self.wide {
+                self.put(&mut out, 6, 4); // p_flags
+            }
+            self.put(&mut out, 0, w); // p_align
+            offset += s.data.len();
+        }
+        for s in segments {
+            out.extend_from_slice(s.data);
+        }
+        out
+    }
+}
+
+/// Where the fields of the first program header of a class 64 file are.
+const PH: usize = 64;
+const P_OFFSET: usize = PH + 8;
+const P_PADDR: usize = PH + 24;
+const P_FILESZ: usize = PH + 32;
+const P_MEMSZ: usize = PH + 40;
+
+fn patch(bytes: &mut [u8], at: usize, value: u64, width: usize) {
+    bytes[at..at + width].copy_from_slice(&value.to_le_bytes()[..width]);
+}
+
+fn parse(bytes: &[u8]) -> Result<(), Error> {
+    ElfCoreMemory::new(bytes, &Limits::default()).map(|_| ())
+}
+
+fn field(bytes: &[u8]) -> &'static str {
+    match parse(bytes) {
+        Err(Error::Invalid { field, .. } | Error::Truncated { field, .. }) => field,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn reads_segments_by_physical_address_and_reports_holes() {
+    let note = Seg {
+        kind: 4,
+        paddr: 0x1000,
+        data: &[0xEE; 3],
+        memsz: 3,
+    };
+    for form in FORMS {
+        // Out of address order; a tail without file bytes; a segment with none at all.
+        let file = form.core(&[
+            load(0x1008, &[5, 6], 2),
+            note,
+            load(0x1000, &[1, 2], 4),
+            load(0x100A, &[], 2),
+            load(0x1004, &[3, 4], 2),
+        ]);
+        let memory = ElfCoreMemory::new(&file, &Limits::default()).unwrap();
+        let mut buf = [0xAA; 16];
+        let holes = memory.read(0xFFE, &mut buf).unwrap();
+        assert_eq!(buf, [0, 0, 1, 2, 0, 0, 3, 4, 0, 0, 5, 6, 0, 0, 0, 0]);
+        assert_eq!(
+            holes,
+            [
+                Hole { gpa: 0xFFE, len: 2 },
+                Hole {
+                    gpa: 0x1002,
+                    len: 2
+                },
+                Hole {
+                    gpa: 0x1006,
+                    len: 2
+                },
+                Hole {
+                    gpa: 0x100A,
+                    len: 4
+                },
+            ]
+        );
+    }
+}
+
+#[test]
+fn no_load_segment_is_all_hole() {
+    let file = LE64.core(&[]);
+    let memory = ElfCoreMemory::new(&file, &Limits::default()).unwrap();
+    let mut buf = [1; 4];
+    assert_eq!(memory.read(0, &mut buf).unwrap(), [Hole { gpa: 0, len: 4 }]);
+    assert_eq!(buf, [0; 4]);
+}
+
+#[test]
+fn every_truncation_is_refused() {
+    for form in FORMS {
+        let file = form.core(&[load(0, &[1, 2], 2), load(0x10, &[3], 8)]);
+        parse(&file).unwrap();
+        for n in 0..file.len() {
+            assert!(
+                matches!(parse(&file[..n]), Err(Error::Truncated { .. })),
+                "{n}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_bit_flip_is_answered() {
+    for form in FORMS {
+        let file = form.core(&[load(0, &[1, 2], 2), load(0x10, &[3], 8)]);
+        for bit in 0..file.len() * 8 {
+            let mut bad = file.clone();
+            bad[bit / 8] ^= 1 << (bit % 8);
+            if let Ok(memory) = ElfCoreMemory::new(&bad, &Limits::default()) {
+                memory.read(0, &mut [0; 32]).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn refuses_what_is_not_a_core_file() {
+    let good = LE64.core(&[load(0, &[1], 1)]);
+    for (at, value, name) in [
+        (0, 0, "e_ident magic"),
+        (4, 3, "EI_CLASS"),
+        (5, 0, "EI_DATA"),
+        (6, 2, "EI_VERSION"),
+        (16, 2, "e_type"),
+        (20, 0, "e_version"),
+        (32, 8, "e_phoff"),
+        (54, 55, "e_phentsize"),
+    ] {
+        let mut bad = good.clone();
+        bad[at] = value;
+        assert_eq!(field(&bad), name);
+    }
+}
+
+#[test]
+fn refuses_overlap_and_overflow() {
+    for second in [load(1, &[9], 1), load(3, &[], 1), load(0, &[], 1)] {
+        let file = LE64.core(&[load(0, &[1, 2], 4), second]);
+        assert!(
+            matches!(
+                parse(&file),
+                Err(Error::Invalid {
+                    reason: "segment overlaps another segment",
+                    ..
+                })
+            ),
+            "{}",
+            second.paddr
+        );
+    }
+    // Touching is not overlapping, and an empty segment occupies nothing.
+    parse(&LE64.core(&[load(0, &[1], 4), load(4, &[2], 1), load(2, &[], 0)])).unwrap();
+
+    let good = LE64.core(&[load(0, &[1, 2], 2)]);
+    for (at, value, name) in [
+        (P_PADDR, u64::MAX, "p_paddr"),
+        (P_MEMSZ, 1, "p_filesz"),
+        (P_OFFSET, u64::MAX, "segment data"),
+        (P_FILESZ, 3, "p_filesz"),
+    ] {
+        let mut bad = good.clone();
+        patch(&mut bad, at, value, 8);
+        assert_eq!(field(&bad), name);
+    }
+    let mut bad = good.clone();
+    patch(&mut bad, 32, u64::MAX, 8);
+    assert_eq!(field(&bad), "program header table");
+
+    // The last byte of the address space cannot be a segment's: the exclusive end must fit.
+    parse(&LE64.core(&[load(u64::MAX - 1, &[1], 1)])).unwrap();
+    assert_eq!(field(&LE64.core(&[load(u64::MAX, &[1], 1)])), "p_paddr");
+}
+
+/// A class 64 file with `e_phnum` `PN_XNUM` and a section header 0 that says `count`.
+fn extended(count: u64) -> Vec<u8> {
+    let mut file = LE64.core(&[]);
+    let shoff = file.len();
+    file.resize(shoff + 64, 0);
+    patch(&mut file, shoff + 44, count, 4);
+    patch(&mut file, 40, shoff as u64, 8);
+    patch(&mut file, 56, 0xFFFF, 2);
+    patch(&mut file, 58, 64, 2);
+    let phoff = file.len();
+    patch(&mut file, 32, phoff as u64, 8);
+    file
+}
+
+#[test]
+fn extended_program_header_count() {
+    let count = 0x1_0000_u64;
+    let mut file = extended(count);
+    let table = file.len();
+    file.resize(table + usize::try_from(count).unwrap() * 56, 0);
+    // One load segment, last in the table: one byte of memory and none of it in the file.
+    let last = file.len() - 56;
+    patch(&mut file, last, 1, 4);
+    patch(&mut file, last + 40, 1, 8);
+    parse(&file).unwrap();
+    // It was read: give it more file bytes than memory.
+    patch(&mut file, last + 32, 2, 8);
+    assert_eq!(field(&file), "p_filesz");
+
+    assert_eq!(field(&extended(0xFFFE)), "sh_info");
+    let mut no_section = extended(count);
+    patch(&mut no_section, 40, 0, 8);
+    assert_eq!(field(&no_section), "e_shoff");
+    // A count far past the input is refused before anything is allocated for it.
+    assert_eq!(field(&extended(0x10_0000)), "program header table");
+    assert!(matches!(
+        parse(&extended(u64::from(u32::MAX))),
+        Err(Error::Limit {
+            limit: "max_count",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn limits_are_applied() {
+    let file = LE64.core(&[load(0, &[1], 1), load(8, &[2], 1)]);
+    let base = Limits::default();
+    for (name, limits) in [
+        (
+            "max_input",
+            Limits {
+                max_input: file.len() as u64 - 1,
+                ..base
+            },
+        ),
+        (
+            "max_count",
+            Limits {
+                max_count: 1,
+                ..base
+            },
+        ),
+        (
+            "max_alloc",
+            Limits {
+                max_alloc: 8,
+                ..base
+            },
+        ),
+        (
+            "max_total_alloc",
+            Limits {
+                // Room for the segment list and not also for the range list.
+                max_total_alloc: 100,
+                ..base
+            },
+        ),
+    ] {
+        let error = ElfCoreMemory::new(&file, &limits).unwrap_err();
+        assert!(
+            matches!(error, Error::Limit { limit, .. } if limit == name),
+            "{name}: {error}"
+        );
+    }
+}

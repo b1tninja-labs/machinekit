@@ -47,6 +47,12 @@ impl<'a> SparseMemory<'a> {
         }
         Ok(Self { ranges })
     }
+
+    /// Ranges the caller has already bounded and checked: sorted by start, none empty, none overlapping, no end
+    /// past `u64::MAX`.
+    pub(crate) fn from_checked(ranges: Vec<(u64, &'a [u8])>) -> Self {
+        Self { ranges }
+    }
 }
 
 fn check(limit: &'static str, value: u64, max: u64) -> Result<()> {

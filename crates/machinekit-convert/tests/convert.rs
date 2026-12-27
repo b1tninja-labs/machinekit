@@ -660,3 +660,261 @@ fn kvm_to_whp_and_the_chipset() {
     }
     assert_eq!(read_back(&c).state.vps.len(), 1);
 }
+
+fn page_state() -> Vec<u8> {
+    // No message type, so no slot claims a payload size.
+    let mut page = vec![0; 4096];
+    page[300] = 0x5A;
+    page
+}
+
+fn xsave_state() -> Vec<u8> {
+    let mut area = vec![0; 576];
+    area[0] = 0x7F;
+    area[512] = 3;
+    area
+}
+
+#[test]
+fn whp_blobs_with_a_layout_are_carried() {
+    let mut s = whp_source();
+    s.vps[0].states = vec![
+        (StateType::XsaveState, xsave_state()),
+        (StateType::SynicEventFlagPage, page_state()),
+        (StateType::SynicMessagePage, page_state()),
+        (StateType::InterruptControllerState2, vec![9; 1024]),
+    ];
+    let c = convert(&Source::Whp(Box::new(s)), Target::Mkstate, &limits()).expect("convert");
+    let vp = read_back(&c).state.vps.remove(0);
+    assert_eq!(vp.xsave, Some(xsave_state()));
+    let kinds: Vec<u32> = vp.blobs.iter().map(|b| b.kind).collect();
+    assert_eq!(kinds, [3, 4]);
+    assert!(vp.blobs.iter().all(|b| b.bytes == page_state()));
+    for kind in [
+        StateType::XsaveState,
+        StateType::SynicMessagePage,
+        StateType::SynicEventFlagPage,
+    ] {
+        let item = Item::WhpState(kind.code());
+        assert!(!lost(&c, item), "{kind:?}");
+        assert!(
+            c.report
+                .entries
+                .iter()
+                .any(|e| e.item == item && e.kind == LossKind::Assumed),
+            "{kind:?}"
+        );
+    }
+    let apic = Item::WhpState(StateType::InterruptControllerState2.code());
+    let kept = c.report.lost().find(|l| l.item == apic).expect("reported");
+    assert_eq!((kept.kind, kept.bytes.len()), (LossKind::NoLayout, 1024));
+    // Register names, the pages and the XSAVE area.
+    assert_eq!(c.report.assumptions.len(), 3);
+}
+
+#[test]
+fn no_byte_of_a_whp_blob_is_dropped_silently() {
+    let states = [
+        (StateType::XsaveState, xsave_state()),
+        (StateType::SynicMessagePage, page_state()),
+        (StateType::SynicEventFlagPage, page_state()),
+    ];
+    let convert_it = |kind, bytes: Vec<u8>| {
+        let mut s = whp_source();
+        s.vps[0].states = vec![(kind, bytes)];
+        convert(&Source::Whp(Box::new(s)), Target::Mkstate, &limits()).expect("convert")
+    };
+    for (kind, bytes) in states {
+        let base = convert_it(kind, bytes.clone());
+        for at in (0..bytes.len()).step_by(7).chain(512..576) {
+            let mut changed = bytes.clone();
+            changed[at] ^= 1;
+            assert!(convert_it(kind, changed) != base, "{kind:?} {at}");
+        }
+    }
+}
+
+#[test]
+fn a_blob_given_twice_is_accounted_for() {
+    let mut s = whp_source();
+    let mut other = page_state();
+    other[0] = 1;
+    s.vps[0].states = [page_state(), page_state(), other.clone()]
+        .map(|b| (StateType::SynicMessagePage, b))
+        .to_vec();
+    let c = convert(&Source::Whp(Box::new(s)), Target::Mkstate, &limits()).expect("convert");
+    let item = Item::WhpState(0);
+    let kinds: Vec<LossKind> = c
+        .report
+        .entries
+        .iter()
+        .filter(|e| e.item == item)
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [LossKind::Assumed, LossKind::Folded, LossKind::Conflict]
+    );
+}
+
+#[test]
+fn what_a_kvm_input_lacks_is_reported() {
+    let source = Source::Kvm(Box::new(KvmSource {
+        vcpus: vec![KvmVcpu::default()],
+        ..KvmSource::default()
+    }));
+    let c = convert(&source, Target::Mkstate, &limits()).expect("convert");
+    let absent = |at: At, item: Item| {
+        c.report
+            .entries
+            .iter()
+            .any(|e| e.at == at && e.item == item && e.kind == LossKind::NotSupplied)
+    };
+    for name in [
+        "regs",
+        "sregs",
+        "debugregs",
+        "msrs",
+        "lapic",
+        "xsave",
+        "xcrs",
+        "fpu",
+        "events",
+        "mp_state",
+        "cpuid",
+    ] {
+        assert!(absent(At::Vp(0), field(name, 0)), "{name}");
+    }
+    for item in [Item::PicMaster, Item::PicSlave, Item::IoApic, Item::Pit] {
+        assert!(absent(At::Machine, item), "{item:?}");
+    }
+    // Nothing is reported absent from a full input. The chip readers still name model fields KVM has no value for.
+    let full = Source::Kvm(Box::new(kvm_source(&kvm_buffers()).expect("source")));
+    let c = convert(&full, Target::Mkstate, &limits()).expect("convert");
+    let whole: Vec<_> = c
+        .report
+        .entries
+        .iter()
+        .filter(|e| e.kind == LossKind::NotSupplied)
+        .filter(|e| e.at != At::Machine || !matches!(e.item, Item::Field { .. }))
+        .collect();
+    assert!(whole.is_empty(), "{whole:?}");
+}
+
+#[test]
+fn a_repeated_identical_msr_is_not_lost() {
+    let mut m = baseline();
+    let mut msrs = MsrSet::new();
+    msrs.push(msr::STAR, 11);
+    msrs.push(msr::STAR, 11);
+    msrs.push(msr::STAR, 12);
+    msrs.push(0x1234, 5);
+    msrs.push(0x1234, 5);
+    m.state.vps[0].msrs = Some(msrs);
+    let c = run(&m, Target::Whp);
+    let of = |index| -> Vec<LossKind> {
+        c.report
+            .entries
+            .iter()
+            .filter(|e| e.item == Item::Msr(index))
+            .map(|e| e.kind)
+            .collect()
+    };
+    assert_eq!(of(msr::STAR), [LossKind::Folded, LossKind::Conflict]);
+    // Unlisted, so never written: both are lost.
+    assert_eq!(of(0x1234), [LossKind::NotState, LossKind::NotState]);
+}
+
+#[test]
+fn a_very_long_msr_list_is_handled_in_one_pass() {
+    let mut m = baseline();
+    let mut msrs = MsrSet::new();
+    for index in 0..300_000u32 {
+        msrs.push(0x1000_0000 + index, 1);
+    }
+    m.state.vps[0].msrs = Some(msrs);
+    let started = std::time::Instant::now();
+    let c = run(&m, Target::Whp);
+    // A lookup by scanning makes 4.5e10 comparisons here; one pass takes well under a second.
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    assert_eq!(
+        c.report
+            .lost()
+            .filter(|l| matches!(l.item, Item::Msr(_)))
+            .count(),
+        300_000
+    );
+}
+
+#[test]
+fn limits_cover_the_whole_input_before_any_of_it_is_read() {
+    // Each processor is within the limit and the sum is not. The repeated index would be refused by the reader,
+    // so a limit error shows the sum was taken first.
+    let mut s = whp_source();
+    s.vps[0].states = vec![(StateType::NestedState, vec![0; 100_000])];
+    s.vps = vec![s.vps[0].clone(); 4];
+    let small = Limits {
+        max_total_alloc: 300_000,
+        ..limits()
+    };
+    let got = convert(&Source::Whp(Box::new(s)), Target::Mkstate, &small);
+    assert!(
+        matches!(
+            got,
+            Err(ConvertError::Input(Error::Limit {
+                limit: "max_total_alloc",
+                ..
+            }))
+        ),
+        "{got:?}"
+    );
+
+    let mut vcpu = KvmVcpu::default();
+    vcpu.state.xsave = Some(Xsave::decode(&[0; 4096], &limits()).expect("xsave"));
+    let vcpus = (0..4).map(|index| KvmVcpu {
+        index,
+        ..vcpu.clone()
+    });
+    let source = Source::Kvm(Box::new(KvmSource {
+        vcpus: vcpus.chain([vcpu.clone()]).collect(),
+        ..KvmSource::default()
+    }));
+    let small = Limits {
+        max_total_alloc: 12_000,
+        ..limits()
+    };
+    let got = convert(&source, Target::Mkstate, &small);
+    assert!(
+        matches!(got, Err(ConvertError::Input(Error::Limit { .. }))),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_segment_index_means_one_register_on_both_sides() {
+    let mut b = kvm_buffers();
+    // `kvm_sregs` starts with CS; 24 bytes a segment, `present` at 15.
+    for (name, bytes) in &mut b {
+        if *name == "sregs" || *name == "sregs2" {
+            bytes[15] = 2;
+        }
+    }
+    let source = Source::Kvm(Box::new(kvm_source(&b).expect("source")));
+    let c = convert(&source, Target::Mkstate, &limits()).expect("convert");
+    let entry = c
+        .report
+        .entries
+        .iter()
+        .find(|e| {
+            matches!(
+                e.item,
+                Item::Field {
+                    name: "segment.present",
+                    ..
+                }
+            )
+        })
+        .expect("reported");
+    // The index the target side uses for CS: es cs ss ds fs gs ldtr tr.
+    assert_eq!(entry.item, field("segment.present", 1));
+}

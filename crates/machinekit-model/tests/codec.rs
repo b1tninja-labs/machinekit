@@ -331,3 +331,16 @@ fn the_container_directory_counts_towards_the_total() {
         "{got:?}"
     );
 }
+
+#[test]
+fn a_kind_zero_blob_beside_an_xsave_area_is_written_back() {
+    let mut machine = small();
+    machine.vps[0].xsave = Some(vec![0; 576]);
+    machine.vps[0].blobs = vec![Blob {
+        kind: 0,
+        bytes: vec![1],
+    }];
+    let bytes = machine.to_bytes(&Limits::default()).unwrap();
+    let back = MachineState::from_bytes(&bytes, &Limits::default()).unwrap();
+    assert_eq!(back, machine);
+}

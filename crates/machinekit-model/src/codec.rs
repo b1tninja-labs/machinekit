@@ -23,6 +23,11 @@ pub const SECTION_MSRS: u32 = 5;
 pub const BLOB_LAPIC: u32 = 1;
 /// Blob kind of an XSAVE area.
 pub const BLOB_XSAVE: u32 = 2;
+/// Blob kind of a synthetic interrupt message page ([`crate::synic::MessagePage`]). Not decoded by this module:
+/// it stays in [`VpState::blobs`].
+pub const BLOB_SYNIC_MESSAGE_PAGE: u32 = 3;
+/// Blob kind of a synthetic interrupt event-flag page ([`crate::synic::EventFlagPage`]). As above.
+pub const BLOB_SYNIC_EVENT_FLAG_PAGE: u32 = 4;
 /// The payload version of sections 3, 4 and 5.
 pub const PAYLOAD_VERSION: u16 = 1;
 
@@ -399,13 +404,19 @@ impl MachineState {
                     msrs.u64(value);
                 }
             }
+            // Kinds below the two decoded ones go first, so records stay in ascending kind order.
+            let low = vp.blobs.iter().take_while(|b| b.kind < BLOB_LAPIC).count();
+            let (first, rest) = vp.blobs.split_at(low);
+            for blob in first {
+                blobs.blob(vp.index, blob.kind, &blob.bytes)?;
+            }
             if let Some(page) = &vp.lapic {
                 blobs.blob(vp.index, BLOB_LAPIC, page.as_bytes())?;
             }
             if let Some(area) = &vp.xsave {
                 blobs.blob(vp.index, BLOB_XSAVE, area)?;
             }
-            for blob in &vp.blobs {
+            for blob in rest {
                 if matches!(blob.kind, BLOB_LAPIC | BLOB_XSAVE) {
                     return Err(invalid("blob kind", 0, "has a field of its own"));
                 }

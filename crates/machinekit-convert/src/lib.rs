@@ -13,10 +13,11 @@
 //!
 //! | Target | Feature | Written |
 //! |---|---|---|
-//! | [`Target::Mkstate`] | none | registers, MSRs, APIC page, XSAVE bytes, blobs and opaque sections |
+//! | [`Target::Mkstate`] | none | registers, MSRs, APIC page, XSAVE bytes, blobs (`SynIC` pages included) and opaque sections |
 //! | [`Target::Whp`] | `whp` | register values to set, per processor; no state blob, property or memory |
 //! | [`Target::Kvm`], [`Target::Xen`], [`Target::Qemu`], [`Target::HypervVmrs`] | | unsupported: no writer exists |
 
+mod admit;
 #[cfg(feature = "kvm")]
 mod from_kvm;
 mod report;
@@ -176,16 +177,8 @@ fn invalid(field: &'static str, reason: &'static str) -> Error {
     }
 }
 
-/// Refuses too many processors, and indices that are not unique and ascending.
-fn check_vps(vps: &[VpState], limits: &Limits) -> Result<()> {
-    let count = vps.len() as u64;
-    if count > limits.max_count {
-        return Err(Error::Limit {
-            limit: "max_count",
-            value: count,
-            max: limits.max_count,
-        });
-    }
+/// Refuses processor indices that are not unique and ascending.
+fn check_vps(vps: &[VpState]) -> Result<()> {
     if vps.windows(2).any(|w| w[0].index >= w[1].index) {
         return Err(Error::Invalid {
             field: "virtual processor",
@@ -197,6 +190,9 @@ fn check_vps(vps: &[VpState], limits: &Limits) -> Result<()> {
 }
 
 /// Converts `source` to `target`.
+///
+/// `limits` are applied to the whole input before any of it is converted: `max_count` to every list, `max_alloc` to
+/// every list and byte string, and `max_total_alloc` to their sum over all processors.
 ///
 /// # Errors
 ///
@@ -211,15 +207,16 @@ pub fn convert(
     if let Some(reason) = target.unsupported() {
         return Err(unsupported(reason));
     }
+    admit::admit(source, limits)?;
     let mut account = Account::new(limits);
     let machine = match source {
         Source::Machine(m) => (**m).clone(),
         #[cfg(feature = "whp")]
-        Source::Whp(s) => whp::read(s, &mut account)?,
+        Source::Whp(s) => whp::read(s, limits, &mut account)?,
         #[cfg(feature = "kvm")]
         Source::Kvm(s) => from_kvm::read(s, limits, &mut account)?,
     };
-    check_vps(&machine.state.vps, limits)?;
+    check_vps(&machine.state.vps)?;
     let output = match target {
         Target::Mkstate => Output::Mkstate(write_mkstate(&machine, limits, &mut account)?),
         #[cfg(feature = "whp")]

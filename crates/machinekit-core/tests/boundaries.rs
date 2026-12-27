@@ -96,24 +96,53 @@ fn core_has_no_family_code() {
     }
 }
 
+fn inherits_workspace_lints(manifest: &str) -> bool {
+    manifest
+        .lines()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|pair| pair == ["[lints]", "workspace = true"])
+}
+
+/// Whether the `[workspace.lints.rust]` table of a root manifest forbids `unsafe_code`.
+fn forbids_unsafe(root: &str) -> bool {
+    root.lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "[workspace.lints.rust]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .any(|line| line == "unsafe_code = \"forbid\"")
+}
+
 #[test]
 fn whp_is_pure() {
     // With `unsafe` forbidden by the workspace lints and no other dependency, there is no way to call WHP.
+    let root = fs::read_to_string(crate_dir("..").join("Cargo.toml")).expect("read root manifest");
+    assert!(forbids_unsafe(&root));
     assert_eq!(
         dependencies(&manifest("machinekit-whp")),
         ["machinekit-core", "machinekit-model"]
     );
-    assert!(
-        manifest("machinekit-whp")
-            .lines()
-            .collect::<Vec<_>>()
-            .windows(2)
-            .any(|pair| pair == ["[lints]", "workspace = true"])
+    // What it depends on has to be as pure as it is.
+    assert_eq!(
+        dependencies(&manifest("machinekit-model")),
+        ["machinekit-core"]
     );
-    assert!(!crate_dir("machinekit-whp").join("build.rs").exists());
-    for (path, text) in sources_of("machinekit-whp") {
-        assert_eq!(impure_import(&text), None, "{}", path.display());
+    for name in ["machinekit-whp", "machinekit-model"] {
+        assert!(inherits_workspace_lints(&manifest(name)), "{name}");
+        assert!(!crate_dir(name).join("build.rs").exists(), "{name}");
+        for (path, text) in sources_of(name) {
+            assert_eq!(impure_import(&text), None, "{}", path.display());
+        }
     }
+}
+
+#[test]
+fn kvm_depends_on_core_and_model_only() {
+    assert_eq!(
+        dependencies(&manifest("machinekit-kvm")),
+        ["machinekit-core", "machinekit-model"]
+    );
 }
 
 #[test]
@@ -136,6 +165,9 @@ fn the_scans_can_fail() {
     let manifest =
         "[dependencies]\na = \"1\"\nb.workspace = true\n[build-dependencies.c]\npath = \"c\"\n";
     assert_eq!(dependencies(manifest), ["a", "b", "c"]);
+    assert!(!forbids_unsafe(
+        "[workspace.lints.rust]\nunsafe_code = \"deny\"\n[x]\nunsafe_code = \"forbid\"\n"
+    ));
     assert_eq!(family_word("fn read_Vmrs() {}"), Some("vmrs"));
     assert_eq!(impure_import("use std::fs::File;"), Some("fs"));
     assert_eq!(

@@ -390,8 +390,8 @@ fn x2apic_id_and_odd_segment_bytes_are_reported() {
     assert_eq!(
         fields,
         [
-            ("segment.present", 0, GapKind::DoesNotFit),
-            ("segment.type", 1, GapKind::DoesNotFit),
+            ("segment.present", 1, GapKind::DoesNotFit),
+            ("segment.type", 3, GapKind::DoesNotFit),
             ("lapic.id (x2APIC)", 0, GapKind::DoesNotFit),
         ]
     );
@@ -455,4 +455,31 @@ fn cpuid_leaf_d_places_the_xsave_components() {
         .unwrap();
     assert_eq!(area.mxcsr(), 0x1F80);
     assert_eq!(area.component_bytes(2).map(<[u8]>::len), Some(256));
+}
+
+#[test]
+fn an_xcr_slot_past_the_count_is_reported_if_anything_is_in_it() {
+    let l = limits();
+    let slot_gaps = |bytes: &[u8]| {
+        let v = Vcpu {
+            xcrs: Some(Xcrs::decode(bytes, &l).unwrap()),
+            ..Vcpu::default()
+        };
+        let gaps = v.to_model(0, &l).unwrap().gaps;
+        gaps.into_iter()
+            .filter(|g| g.field == "xcrs.unused_slot")
+            .collect::<Vec<_>>()
+    };
+    // `nr_xcrs` is 1; the slots are 16 bytes each from offset 8.
+    let mut xcrs = vec![0; 392];
+    put(&mut xcrs, 0, 1, 4);
+    assert_eq!(slot_gaps(&xcrs), []);
+    for (field, offset) in [("number", 0), ("reserved", 4), ("value", 8)] {
+        let mut changed = xcrs.clone();
+        changed[8 + 15 * 16 + offset] = 0x5A;
+        let found = slot_gaps(&changed);
+        assert_eq!(found.len(), 1, "{field}");
+        assert_eq!((found[0].index, found[0].kind), (15, GapKind::NoHome));
+        assert_eq!(found[0].value, changed[8 + 15 * 16..][..16]);
+    }
 }

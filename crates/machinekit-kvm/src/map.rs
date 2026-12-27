@@ -148,15 +148,16 @@ fn registers(r: &Regs, s: &Sregs, debug: Option<&DebugRegs>, gaps: &mut Account)
     }
     out.rip = r.rip;
     out.rflags = r.rflags;
-    // The index of a segment gap is the position in `kvm_sregs`: cs ds es fs gs ss tr ldt.
-    out.cs = segment(&s.cs, 0, gaps);
-    out.ds = segment(&s.ds, 1, gaps);
-    out.es = segment(&s.es, 2, gaps);
-    out.fs = segment(&s.fs, 3, gaps);
-    out.gs = segment(&s.gs, 4, gaps);
-    out.ss = segment(&s.ss, 5, gaps);
-    out.tr = segment(&s.tr, 6, gaps);
-    out.ldtr = segment(&s.ldt, 7, gaps);
+    // The index of a segment gap is the model's order, es cs ss ds fs gs ldtr tr, not the order of `kvm_sregs`,
+    // so that one index means one register wherever it is reported.
+    out.cs = segment(&s.cs, 1, gaps);
+    out.ds = segment(&s.ds, 3, gaps);
+    out.es = segment(&s.es, 0, gaps);
+    out.fs = segment(&s.fs, 4, gaps);
+    out.gs = segment(&s.gs, 5, gaps);
+    out.ss = segment(&s.ss, 2, gaps);
+    out.tr = segment(&s.tr, 7, gaps);
+    out.ldtr = segment(&s.ldt, 6, gaps);
     out.gdtr = table(&s.gdt, 0, gaps);
     out.idtr = table(&s.idt, 1, gaps);
     out.cr0 = s.cr0;
@@ -347,11 +348,20 @@ impl Vcpu {
     /// The structures the model has no place for at all.
     fn without_home(&self, gaps: &mut Account) {
         if let Some(x) = &self.xcrs {
-            for (i, xcr) in (0..x.nr_xcrs).zip(&x.xcrs) {
+            for (i, xcr) in (0..).zip(&x.xcrs) {
                 let mut bytes = xcr.xcr.to_le_bytes().to_vec();
-                bytes.extend(xcr.value.to_le_bytes());
-                gaps.add("xcrs (number, value)", i, GapKind::NoHome, &bytes);
-                gaps.nonzero("xcr.reserved", i, &xcr.reserved.to_le_bytes());
+                if i < x.nr_xcrs {
+                    bytes.extend(xcr.value.to_le_bytes());
+                    gaps.add("xcrs (number, value)", i, GapKind::NoHome, &bytes);
+                    gaps.nonzero("xcr.reserved", i, &xcr.reserved.to_le_bytes());
+                } else {
+                    // Past `nr_xcrs`: nothing should be here, so the whole slot is reported if anything is.
+                    bytes.extend(xcr.reserved.to_le_bytes());
+                    bytes.extend(xcr.value.to_le_bytes());
+                    if bytes.iter().any(|&b| b != 0) {
+                        gaps.add("xcrs.unused_slot", i, GapKind::NoHome, &bytes);
+                    }
+                }
             }
             gaps.nonzero("xcrs.flags", 0, &x.flags.to_le_bytes());
             gaps.nonzero("xcrs.padding", 0, &words(&x.padding));

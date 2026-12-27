@@ -7,15 +7,15 @@ the hardware allow it. It never runs, resumes, deletes or modifies a VM.
 ## Status
 
 Early. Nothing reads another hypervisor's saved-state files yet. Conversion is a library over state you have already
-read; there is no command for it.
+read; the `convert` command rewrites `mkstate` files only.
 
 | Works today | Not built |
 |---|---|
 | `mkstate`, this project's own versioned state container | readers for Hyper-V saved state, Xen and QEMU |
-| the x86-64 state model: registers, MSRs, XSAVE, APIC, chipset, SynIC, VMBus | the `convert` command |
+| the x86-64 state model: registers, MSRs, XSAVE, APIC, chipset, SynIC, VMBus | a `convert` command for any source or target but `mkstate` |
 | consistency checks and a source/target compatibility matrix | export and import in any hypervisor |
 | WHP register mapping and an import plan, with no platform calls | live access to a partition |
-| `machinekit inspect`, `validate`, `diff`, `mem read`, `mem translate` | |
+| `machinekit inspect`, `validate`, `diff`, `convert` (`mkstate` to `mkstate`), `mem read`, `mem translate` | |
 | decoding KVM state structures from bytes you supply (library only) | |
 | a checkpoint tree from a JSON export you supply (library only) | |
 | converting KVM structures, a WHP import source or `mkstate` to `mkstate` or WHP register values, with a loss report (library only) | |
@@ -31,6 +31,7 @@ Not published to a registry (`publish = false`). From a checkout:
     cargo run -p machinekit -- inspect <file>
     cargo run -p machinekit -- validate <file>
     cargo run -p machinekit -- diff <a> <b>
+    cargo run -p machinekit -- convert <in> --to mkstate <out>
     cargo run -p machinekit -- mem translate <dump> <cr3> <gva>
 
 ## Develop
