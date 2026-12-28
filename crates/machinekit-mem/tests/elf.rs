@@ -234,22 +234,106 @@ fn refuses_what_is_not_a_core_file() {
     }
 }
 
+fn overlap_reason(segments: &[Seg]) -> &'static str {
+    match parse(&LE64.core(segments)) {
+        Err(Error::Invalid {
+            field: "p_paddr",
+            reason,
+            ..
+        }) => reason,
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
-fn refuses_overlap_and_overflow() {
-    for second in [load(1, &[9], 1), load(3, &[], 1), load(0, &[], 1)] {
-        let file = LE64.core(&[load(0, &[1, 2], 4), second]);
-        assert!(
-            matches!(
-                parse(&file),
-                Err(Error::Invalid {
-                    reason: "segment overlaps another segment",
-                    ..
-                })
-            ),
-            "{}",
-            second.paddr
+fn accepts_overlap_that_agrees() {
+    for form in FORMS {
+        let file = form.core(&[
+            load(0x1000, &[1, 2, 3, 4], 4),
+            // Inside the first, then across its end, then the same again.
+            load(0x1001, &[2, 3], 2),
+            load(0x1002, &[3, 4, 5], 3),
+            load(0x1002, &[3, 4, 5], 3),
+            // Across two pieces of what is already there.
+            load(0x1003, &[4, 5, 6], 3),
+            // Neither holds a byte at any shared address.
+            load(0x2000, &[7], 4),
+            load(0x2002, &[], 4),
+        ]);
+        let memory = ElfCoreMemory::new(&file, &Limits::default()).unwrap();
+        let mut buf = [0xAA; 8];
+        let holes = memory.read(0x1000, &mut buf).unwrap();
+        assert_eq!(buf, [1, 2, 3, 4, 5, 6, 0, 0]);
+        assert_eq!(
+            holes,
+            [Hole {
+                gpa: 0x1006,
+                len: 2
+            }]
+        );
+        assert_eq!(
+            memory.read(0x2000, &mut buf).unwrap(),
+            [Hole {
+                gpa: 0x2001,
+                len: 7
+            }]
         );
     }
+}
+
+#[test]
+fn refuses_overlap_that_disagrees() {
+    let bytes = "segment overlaps another segment with different bytes";
+    let held = "segment overlaps another segment that holds other addresses";
+    let base = load(0, &[1, 2], 4);
+    for second in [load(1, &[9], 1), load(0, &[1, 9], 4)] {
+        assert_eq!(overlap_reason(&[base, second]), bytes, "{}", second.paddr);
+    }
+    // One holds a byte where the other holds none, in either order of the program headers.
+    for second in [
+        load(0, &[], 1),
+        load(0, &[1], 4),
+        load(2, &[3], 1),
+        load(0, &[1, 2, 3], 4),
+    ] {
+        assert_eq!(overlap_reason(&[base, second]), held, "{}", second.paddr);
+        assert_eq!(overlap_reason(&[second, base]), held, "{}", second.paddr);
+    }
+    // A difference in the second of two pieces already there.
+    let segments = [
+        load(0, &[1, 2], 2),
+        load(1, &[2, 3], 2),
+        load(0, &[1, 2, 9], 3),
+    ];
+    assert_eq!(overlap_reason(&segments), bytes);
+}
+
+#[test]
+fn overlaps_that_reuse_file_bytes_are_bounded() {
+    // Segments at successive addresses that all point at the same run of zeros in the file.
+    let shared = |count: u64| {
+        let mut segments = vec![load(0, &[0; 200], 200)];
+        segments.extend((1..count).map(|i| load(i, &[], 200)));
+        let mut file = LE64.core(&segments);
+        let data = file.len() as u64 - 200;
+        for i in 1..usize::try_from(count).unwrap() {
+            patch(&mut file, P_OFFSET + i * 56, data, 8);
+            patch(&mut file, P_FILESZ + i * 56, 200, 8);
+        }
+        file
+    };
+    parse(&shared(3)).unwrap();
+    assert!(matches!(
+        parse(&shared(50)),
+        Err(Error::Invalid {
+            reason: "overlapping segments take too long to compare",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn refuses_overflow_and_accepts_touching() {
     // Touching is not overlapping, and an empty segment occupies nothing.
     parse(&LE64.core(&[load(0, &[1], 4), load(4, &[2], 1), load(2, &[], 0)])).unwrap();
 

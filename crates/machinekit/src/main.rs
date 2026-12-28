@@ -36,10 +36,14 @@ const USAGE: &str = "usage: machinekit inspect <file>
 
 #[cfg(feature = "mem")]
 const MEM_USAGE: &str = "
-       machinekit mem read <file> <gpa> <len> [--base <gpa>]
-       machinekit mem translate <file> <cr3> <gva> [--base <gpa>] [--mode 4level|5level|pae|32bit]
-           [--maxphys <32-52>] [--vendor intel|amd] [--write] [--user] [--execute]
-           [--no-nxe] [--no-wp] [--no-pse] [--no-gbyte]";
+       machinekit mem read <file> <gpa> <len> [--format raw|elf] [--base <gpa>]
+       machinekit mem translate <file> <cr3> <gva> [--format raw|elf] [--base <gpa>]
+           [--mode 4level|5level|pae|32bit] [--maxphys <32-52>] [--vendor intel|amd]
+           [--write] [--user] [--execute] [--no-nxe] [--no-wp] [--no-pse] [--no-gbyte]
+mem <file> is a flat dump or an ELF core file. Without --format, a file that starts with the ELF magic is
+read as an ELF core file; --format raw reads it as bytes. In a core file, p_paddr of each PT_LOAD header is
+ASSUMED to be the guest-physical address. A core file is read whole into memory and may be at most 256 MiB;
+a flat dump is not loaded. --base applies to a flat dump only.";
 #[cfg(not(feature = "mem"))]
 const MEM_USAGE: &str = "";
 
@@ -53,16 +57,21 @@ fn refuse(reason: &str) -> u8 {
     2
 }
 
-/// Reads a regular file no larger than one allocation, or all of them together, may be.
+/// The largest file read whole: no larger than one allocation, or all of them together, may be.
+fn input_max(limits: &Limits) -> u64 {
+    limits
+        .max_alloc
+        .min(limits.max_input)
+        .min(limits.max_total_alloc)
+}
+
+/// Reads a regular file no larger than [`input_max`].
 fn read_bounded(path: &Path, limits: &Limits) -> io::Result<Vec<u8>> {
     let file = File::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("not a regular file"));
     }
-    let max = limits
-        .max_alloc
-        .min(limits.max_input)
-        .min(limits.max_total_alloc);
+    let max = input_max(limits);
     let mut bytes = Vec::new();
     file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {

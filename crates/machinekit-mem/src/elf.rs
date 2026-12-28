@@ -7,6 +7,12 @@
 //! `p_paddr` of a `PT_LOAD` header is the guest-physical address of the segment. A core file of a process has no
 //! physical addresses, and nothing in the file says which kind it is, so the caller must know that the file is a
 //! dump of physical memory. `p_vaddr`, `p_flags`, `p_align`, `e_machine` and every note are not read.
+//! No value of `p_paddr` is taken to mean "no physical address": a segment with all bits set is read like any
+//! other (in class 64 it then passes the end of the address space and is refused).
+//!
+//! Segments may overlap in physical addresses where they agree: at every shared address both hold the same file
+//! byte, or neither holds one. This is this project's rule, decided from the file's own bytes, and relies on
+//! nothing about a producer. Any other overlap is refused, so no byte is ever picked over another.
 
 use machinekit_core::{Budget, Cursor, Error, Limits, Result};
 
@@ -33,7 +39,8 @@ impl<'a> ElfCoreMemory<'a> {
     /// input; [`Error::Limit`] past `max_input`, past `max_count` program headers or past the allocation limits;
     /// [`Error::Invalid`] for anything that is not a version 1 ELF core file, for an impossible header field,
     /// for a segment with more file bytes than memory bytes or one that passes the end of the address space,
-    /// and for two segments whose physical ranges overlap.
+    /// for two segments that overlap and do not agree, and for overlaps that would take more comparing than the
+    /// file is long.
     pub fn new(bytes: &'a [u8], limits: &Limits) -> Result<Self> {
         let size = bytes.len() as u64;
         if size > limits.max_input {
@@ -86,23 +93,7 @@ impl<'a> ElfCoreMemory<'a> {
         }
 
         segments.sort_unstable_by_key(|s| s.0);
-        for pair in segments.windows(2) {
-            if pair[0].1 > pair[1].0 {
-                return Err(invalid(
-                    "p_paddr",
-                    pair[1].3,
-                    "segment overlaps another segment",
-                ));
-            }
-        }
-
-        let mut ranges = budget.vec::<(u64, &[u8])>(segments.len() as u64)?;
-        ranges.extend(
-            segments
-                .iter()
-                .filter(|s| !s.2.is_empty())
-                .map(|s| (s.0, s.2)),
-        );
+        let ranges = merge(&segments, &mut budget, size.saturating_add(count))?;
         Ok(Self(SparseMemory::from_checked(ranges)))
     }
 }
@@ -111,6 +102,74 @@ impl GuestMemory for ElfCoreMemory<'_> {
     fn read(&self, gpa: u64, buf: &mut [u8]) -> Result<Vec<Hole>> {
         self.0.read(gpa, buf)
     }
+}
+
+/// The disjoint file-backed ranges of `segments`, which are sorted by start, as `(gpa, exclusive end, file
+/// bytes, offset of the program header)`. `allowance` bounds the work of comparing overlaps.
+fn merge<'a>(
+    segments: &[(u64, u64, &'a [u8], u64)],
+    budget: &mut Budget,
+    allowance: u64,
+) -> Result<Vec<(u64, &'a [u8])>> {
+    let mut ranges = budget.vec::<(u64, &[u8])>(segments.len() as u64)?;
+    // The furthest memory end and file-byte end so far. No segment still to come starts below one already seen,
+    // so from its start on, the earlier segments hold exactly the addresses below `held`.
+    let (mut covered, mut held) = (0_u64, 0_u64);
+    let mut spent = 0_u64;
+    for &(start, end, data, at) in segments {
+        // Within `end`, which has been checked.
+        let data_end = start + data.len() as u64;
+        let shared = end.min(covered);
+        if shared > start {
+            let stop = data_end.min(shared);
+            if stop != held.clamp(start, shared) {
+                return Err(invalid(
+                    "p_paddr",
+                    at,
+                    "segment overlaps another segment that holds other addresses",
+                ));
+            }
+            let first = ranges.partition_point(|&(s, b)| s + b.len() as u64 <= start);
+            for &(s, b) in &ranges[first..] {
+                if s >= stop {
+                    break;
+                }
+                let (from, to) = (s.max(start), stop.min(s + b.len() as u64));
+                let mine = part(data, from - start, to - start);
+                let theirs = part(b, from - s, to - s);
+                // The very same bytes of the file need no comparing.
+                let same = std::ptr::eq(mine, theirs);
+                spent = spent.saturating_add(if same { 1 } else { to - from });
+                if spent > allowance {
+                    return Err(invalid(
+                        "p_paddr",
+                        at,
+                        "overlapping segments take too long to compare",
+                    ));
+                }
+                if !same && mine != theirs {
+                    return Err(invalid(
+                        "p_paddr",
+                        at,
+                        "segment overlaps another segment with different bytes",
+                    ));
+                }
+            }
+        }
+        let new = held.max(start);
+        if data_end > new {
+            ranges.push((new, part(data, new - start, data_end - start)));
+        }
+        covered = covered.max(end);
+        held = held.max(data_end);
+    }
+    Ok(ranges)
+}
+
+/// `bytes[from..to]`, for offsets that are within it and so fit `usize`.
+fn part(bytes: &[u8], from: u64, to: u64) -> &[u8] {
+    let index = |v| usize::try_from(v).map_or(bytes.len(), |v: usize| v.min(bytes.len()));
+    &bytes[index(from)..index(to)]
 }
 
 const fn invalid(field: &'static str, offset: u64, reason: &'static str) -> Error {

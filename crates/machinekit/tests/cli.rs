@@ -3,6 +3,8 @@
 use std::ffi::OsStr;
 use std::fs;
 #[cfg(feature = "mem")]
+use std::io::Write;
+#[cfg(feature = "mem")]
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -192,6 +194,169 @@ fn mem() {
     assert_eq!(run_mem("walk", &dump, "0 0").0, Some(2));
 }
 
+/// A little-endian ELF64 core file with one `PT_LOAD` per `(p_paddr, file bytes, p_memsz)`.
+#[cfg(feature = "mem")]
+fn elf_core(segments: &[(u64, &[u8], u64)]) -> Vec<u8> {
+    let mut out = b"\x7fELF\x02\x01\x01".to_vec();
+    out.resize(16, 0);
+    let put = |out: &mut Vec<u8>, value: u64, width: usize| {
+        out.extend_from_slice(&value.to_le_bytes()[..width]);
+    };
+    let count = segments.len() as u64;
+    // e_type to e_shstrndx.
+    for (value, width) in [
+        (4, 2),
+        (62, 2),
+        (1, 4),
+        (0, 8),
+        (64, 8),
+        (0, 8),
+        (0, 4),
+        (64, 2),
+        (56, 2),
+        (count, 2),
+        (0, 2),
+        (0, 2),
+        (0, 2),
+    ] {
+        put(&mut out, value, width);
+    }
+    let mut offset = 64 + 56 * count;
+    for &(paddr, data, memsz) in segments {
+        let filesz = data.len() as u64;
+        // p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align.
+        for (value, width) in [
+            (1, 4),
+            (0, 4),
+            (offset, 8),
+            (0, 8),
+            (paddr, 8),
+            (filesz, 8),
+            (memsz, 8),
+            (0, 8),
+        ] {
+            put(&mut out, value, width);
+        }
+        offset += filesz;
+    }
+    for (_, data, _) in segments {
+        out.extend_from_slice(data);
+    }
+    out
+}
+
+#[cfg(feature = "mem")]
+#[test]
+fn mem_elf_core() {
+    let dir = TempDir::new("mem-elf");
+    let file = dir.0.join("guest.core");
+    // The tables of `mem`, from guest-physical 0x1000, in one segment; the data in another, half of it not in the file.
+    let mut tables = vec![0_u8; 0x3008];
+    for (at, value) in [
+        (0, 0x2007_u64),
+        (0x1000, 0x3007),
+        (0x2000, 0x4007),
+        (0x3000, 0x5005),
+    ] {
+        tables[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    let data = b"guest memory\0\x01\x02\xff";
+    let bytes = elf_core(&[(0x5000, data, 32), (0x1000, &tables, 0x3008)]);
+    fs::write(&file, &bytes).unwrap();
+
+    for format in ["", " --format elf"] {
+        let (code, out, err) = run_mem("read", &file, &format!("0x5000 16{format}"));
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        assert!(out.ends_with("|guest memory....|\n"), "{out}");
+
+        let (code, out, err) = run_mem("translate", &file, &format!("0x1000 0xc --user{format}"));
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        assert!(out.contains("gpa 0x500c"), "{out}");
+    }
+
+    // Holes are named by address, and neighbouring rows make one range.
+    let (code, out, err) = run_mem("read", &file, "0x4ff8 72");
+    assert_eq!(code, Some(1));
+    assert!(out.starts_with("0000000000004ff8  ?? ??"), "{out}");
+    assert_eq!(
+        err.lines().collect::<Vec<_>>(),
+        [
+            "machinekit: hole at 0x4ff8, 8 bytes",
+            "machinekit: hole at 0x5010, 48 bytes",
+            "machinekit: 56 bytes are not in the dump",
+        ]
+    );
+    let (code, _, err) = run_mem("translate", &file, "0x80000 0");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("not in the memory source"), "{err}");
+
+    // As a flat dump, the same file is its own bytes.
+    let (code, out, _) = run_mem("read", &file, "0 4 --format raw");
+    assert_eq!(code, Some(0));
+    assert!(out.contains("7f 45 4c 46"), "{out}");
+    let (code, out, _) = run_mem("read", &file, "0x100000 4 --format raw --base 0x100000");
+    assert_eq!(code, Some(0));
+    assert!(out.ends_with("|.ELF|\n"), "{out}");
+    for rest in ["0 4 --base 0", "0 4 --base 0 --format elf"] {
+        let (code, out, err) = run_mem("read", &file, rest);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{rest}");
+        assert!(err.contains("--base applies to a flat dump only"), "{err}");
+    }
+    assert_eq!(run_mem("read", &file, "0 1 --format core").0, Some(2));
+    assert_eq!(run_mem("read", &file, "0 1 --format").0, Some(2));
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+}
+
+#[cfg(feature = "mem")]
+#[test]
+fn mem_elf_refusals() {
+    let dir = TempDir::new("mem-elf-bad");
+    let file = dir.0.join("dump");
+
+    // Every truncation that keeps the magic is a corrupt core file, never silently a flat dump.
+    let bytes = elf_core(&[(0, b"0123456789abcdef", 16)]);
+    for len in 4..bytes.len() {
+        fs::write(&file, &bytes[..len]).unwrap();
+        let (code, out, err) = run_mem("read", &file, "0 1");
+        assert_eq!((code, out.as_str()), (Some(1), ""), "{len}");
+        assert!(
+            err.contains("truncated") && err.contains("--format raw"),
+            "{err}"
+        );
+        assert_eq!(run_mem("read", &file, "0 1 --format raw").0, Some(0));
+    }
+    // Overlapping segments.
+    fs::write(&file, elf_core(&[(0, b"ab", 2), (1, b"cd", 2)])).unwrap();
+    let (code, _, err) = run_mem("read", &file, "0 1");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("overlaps"), "{err}");
+
+    // A file without the magic is a core file only if the caller says so.
+    fs::write(&file, b"flat").unwrap();
+    assert_eq!(run_mem("read", &file, "0 4").0, Some(0));
+    let (code, _, err) = run_mem("read", &file, "0 4 --format elf");
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("not an ELF file") && !err.contains("--format raw"),
+        "{err}"
+    );
+
+    // One byte more than is read whole. Only the length is set, and a flat read of it loads nothing more.
+    let big = fs::File::create(&file).unwrap();
+    let max = Limits::default().max_alloc;
+    (&big).write_all(b"\x7fELF").unwrap();
+    big.set_len(max + 1).unwrap();
+    drop(big);
+    let (code, _, err) = run_mem("read", &file, "0 4");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("read whole"), "{err}");
+    assert_eq!(run_mem("read", &file, "0 4 --format raw").0, Some(0));
+
+    let missing = dir.0.join("missing");
+    assert_eq!(run_mem("read", &missing, "0 1 --format elf").0, Some(2));
+    assert_eq!(run_mem("read", &dir.0, "0 1 --format elf").0, Some(2));
+}
+
 #[test]
 fn features() {
     let refused = |args: &[&OsStr]| {
@@ -254,4 +419,8 @@ fn features() {
     }
     let usage = refused(&[]);
     assert_eq!(usage.contains("mem translate"), cfg!(feature = "mem"));
+    assert_eq!(
+        usage.contains("ASSUMED to be the guest-physical"),
+        cfg!(feature = "mem")
+    );
 }

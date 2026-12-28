@@ -296,3 +296,25 @@ Each gap is a question the pages leave open. "Capture" means: by `hvworker` (not
 
 Items G1 to G4 and G8 to G11 gate the M2 mapping rows in `ROADMAP.md`; until they are measured, a `plan` can list the state types
 and their order but cannot validate a blob's size or content.
+
+### 4.1 Layout evidence looked for, for the three blobs that stay opaque (2026-12-27)
+
+Searched in `primarysource` for a byte layout of `SynicTimerState`, `InterruptControllerState2` and `NestedState`. None was
+found, so none of the three has a codec; they stay bytes and `machinekit-convert` reports them. Gaps G1, G4 and G7 are
+unchanged.
+
+| Looked in | What it gives |
+|---|---|
+| `msdocs:whp-whvgetvirtualprocessorstate` | One sentence of content per type, and the size query. No size, no field |
+| `msdocs:whp-whvgetvirtualprocessorinterruptcontrollerstate2`, `whp-whvsetvirtualprocessorinterruptcontrollerstate2` §Remarks, and the deprecated `whp-whvgetvirtualprocessorinterruptcontrollerstate` | A "standard external state format" that is named and not defined; it includes PPR, unlike the legacy format; TPR is synchronised with `CR8` on set. It is not said to be the APIC register page |
+| `msdocs` TLFS pages (`tlfs-timers`, `tlfs-virtual-interrupts`), `hvspec` `tlfs-6.0b` §12, §13.3, §19 | The guest-visible timer MSRs, APIC and SynIC behaviour. No saved-state structure; no hit for `HvCallGetVpState` |
+| `linuxsrc` (imported files, `torvalds@v6.6`) | No `include/hyperv` file and no `mshv` driver; its `drivers/hv` files are the guest VMBus driver. So no `hv_synthetic_timers_state` or interrupt-controller state struct to compare with |
+| `qemusrc` (imported files, v11.2.0) | No `target/i386` file, so no WHPX source |
+| `linuxdoc`, `linuxhv`, `qemuspecs`, `openspecs`, `edk2src`, `zim` | Nothing on these blobs. `linuxdoc:virt/kvm/api` describes KVM's own LAPIC and nested-state structures, which say nothing about WHP's |
+| `sdkheaders` | Not searched: it refuses until the owner accepts the publisher's terms |
+
+Nothing was fetched or imported for this: the Linux and QEMU read tools can fetch a file by name, and were not used that way. The leads
+in `reference-survey.md` (QEMU `whpx-apic.c` writing an APIC register page, the flat `hv_local_interrupt_controller_state`
+in `mshv-bindings`, Linux `hv_synthetic_timers_state`) remain tag **W**. They disagree about what an interrupt-controller
+structure looks like, so neither is taken as the WHP blob. The two ways forward are an owner decision to import those files,
+which would give an inferred correspondence, or a capture from a live partition (`own.live`), which would measure it.

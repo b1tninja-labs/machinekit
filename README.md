@@ -15,7 +15,7 @@ read; the `convert` command rewrites `mkstate` files only.
 | the x86-64 state model: registers, MSRs, XSAVE, APIC, chipset, SynIC, VMBus | a `convert` command for any source or target but `mkstate` |
 | consistency checks and a source/target compatibility matrix | export and import in any hypervisor |
 | WHP register mapping and an import plan, with no platform calls | live access to a partition |
-| `machinekit inspect`, `validate`, `diff`, `convert` (`mkstate` to `mkstate`), `mem read`, `mem translate` | |
+| `machinekit inspect`, `validate`, `diff`, `convert` (`mkstate` to `mkstate`), `mem read`, `mem translate` (flat dump, or ELF core file up to 256 MiB, taking `p_paddr` as guest-physical, which is assumed) | |
 | decoding KVM state structures from bytes you supply (library only) | |
 | a checkpoint tree from a JSON export you supply (library only) | |
 | converting KVM structures, a WHP import source or `mkstate` to `mkstate` or WHP register values, with a loss report (library only) | |

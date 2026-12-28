@@ -66,8 +66,13 @@ parts the returned machine holds it.
 `ElfCoreMemory` reads an ELF core file from the caller's bytes. `p_paddr` of each `PT_LOAD` header is taken as the
 guest-physical address, which is assumed: the gABI leaves core file contents unspecified, and nothing in a file says
 whether it is a dump of physical memory or of a process. Bytes a segment has in memory but not in the file are holes.
-Segments whose physical ranges overlap are refused. No CLI command uses the reader yet. There is no reader for Windows
-crash dumps or LiME files, for want of a layout to cite (`ROADMAP.md` M8).
+Segments may overlap in physical addresses where at every shared address both hold the same file byte or neither holds
+one; any other overlap is refused, so no byte is picked over another. That rule is this project's own and rests on the
+file's bytes, not on a producer. **Verified**: the header layout, against the gABI. **Assumed**: the meaning of
+`p_paddr`. **Not known**: what Linux kdump or QEMU write there, including any value for "no physical address" (none is
+treated specially) and whether their ranges overlap, because their sources are not imported into `primarysource`
+(`ROADMAP.md`). `machinekit mem` uses the reader (§CLI). There is no reader for Windows crash dumps or LiME files, for
+want of a layout to cite (`ROADMAP.md` M8).
 
 ## Bounds
 
@@ -97,13 +102,26 @@ crates can be audited as having no I/O.
     machinekit diff <a> <b> [--json]             field-level differences
     machinekit convert <in> --to mkstate <out> [--force] [--json]
                                                  only for formats whose layout is established
-    machinekit mem read <file> <gpa> <len>       hex dump
-    machinekit mem translate <file> <cr3> <gva>  page-table walk with each level
+    machinekit mem read <file> <gpa> <len> [--format raw|elf] [--base <gpa>]
+                                                 hex dump
+    machinekit mem translate <file> <cr3> <gva> [--format raw|elf] [--base <gpa>] [paging options]
+                                                 page-table walk with each level
     machinekit chain <leaf.avhdx>                parent chain and GUID check
 
 Built: `inspect`, `validate`, `diff`, `convert` and `mem` (feature `mem`); the `chain` command is not. `machinekit <family> ...`
 for a family with no command, and any of the built commands given a `.vmrs` file, say which family is not available
 and exit 2. A `chain` command needs an AVHDX reader: `machinekit-chain` reads a JSON checkpoint export.
+
+`mem` takes a flat dump or an ELF core file. Without `--format`, a file whose first four bytes are the ELF magic is
+read as a core file and any other as a flat dump; `--format raw` reads an ELF file as bytes, `--format elf` insists on
+a core file, and a file that fails as a core file is never read as a flat dump instead. In a core file `p_paddr` is
+**assumed** to be the guest-physical address (§Memory); `--base` belongs to a flat dump and is refused with a core
+file. A flat dump stays on disk and each read seeks to what it needs. A core file is **read whole into memory**,
+because `ElfCoreMemory` borrows its bytes, so it may be at most 256 MiB (`Limits::max_alloc` by default) and a larger
+one is refused; no option raises that. One `mem read` prints at most 16 MiB. `mem read` shows a missing byte as `??`
+and names each hole by address and length on standard error. `mem` exits 0, 1 when bytes are missing, the address has
+no translation, or a core file is corrupt or past a limit, and 2 for usage (including a longer `mem read` than it
+prints) or a file that cannot be read.
 
 Exit codes: 0 clean, 1 findings, 2 usage or unreadable input. `validate` and `diff` report a corrupt file or a
 limit as 2. In `validate`, warnings and `unknown` findings do not change the exit status. `--json` output through a sibling JSON crate if the fit
