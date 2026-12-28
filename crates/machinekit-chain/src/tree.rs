@@ -31,7 +31,7 @@
 
 use std::collections::BTreeMap;
 
-use machinekit_core::{Limits, Result};
+use machinekit_core::{Budget, Limits, Result};
 
 use crate::json::{self, Value};
 
@@ -178,6 +178,8 @@ pub struct Tree {
     pub nodes: Vec<Node>,
     /// Everything that did not fit.
     pub findings: Vec<Finding>,
+    /// `(parent, child)` for every link, sorted.
+    links: Vec<(usize, usize)>,
 }
 
 impl Tree {
@@ -186,9 +188,10 @@ impl Tree {
     /// # Errors
     ///
     /// The input is not one JSON document, repeats a member name, is neither an array nor an object, or
-    /// exceeds `limits`. A document that reads but does not form a tree is returned with [`Tree::findings`].
+    /// exceeds `limits`; the document, the nodes and their child index share `max_total_alloc`. A document that reads but does not form a tree is returned with [`Tree::findings`].
     pub fn parse(bytes: &[u8], limits: &Limits) -> Result<Self> {
-        let records = match json::parse(bytes, limits)? {
+        let mut budget = Budget::new(limits);
+        let records = match json::parse(bytes, &mut budget)? {
             Value::Array(items) => items,
             object @ Value::Object(_) => vec![object],
             _ => {
@@ -199,9 +202,14 @@ impl Tree {
                 });
             }
         };
+        let count = records
+            .iter()
+            .filter(|value| matches!(value, Value::Object(_)))
+            .count() as u64;
         let mut tree = Self {
-            nodes: Vec::new(),
+            nodes: budget.vec(count)?,
             findings: Vec::new(),
+            links: Vec::new(),
         };
         for (record, value) in records.into_iter().enumerate() {
             if let Value::Object(members) = value {
@@ -213,6 +221,12 @@ impl Tree {
         }
         tree.link();
         tree.cut_cycles();
+        // A node has at most one parent, so there are no more links than nodes.
+        tree.links = budget.vec(count)?;
+        let links = tree.nodes.iter().enumerate();
+        tree.links
+            .extend(links.filter_map(|(child, node)| Some((node.parent?, child))));
+        tree.links.sort_unstable();
         Ok(tree)
     }
 
@@ -221,9 +235,15 @@ impl Tree {
         (0..self.nodes.len()).filter(|&i| self.nodes[i].parent.is_none())
     }
 
-    /// Indices of the children of node `parent`.
+    /// Indices of the children of node `parent`, ascending.
+    ///
+    /// They are as [`Tree::parse`] linked them; a later change to [`Tree::nodes`] is not seen here.
     pub fn children(&self, parent: usize) -> impl Iterator<Item = usize> {
-        (0..self.nodes.len()).filter(move |&i| self.nodes[i].parent == Some(parent))
+        let from = self.links.partition_point(|&(p, _)| p < parent);
+        self.links[from..]
+            .iter()
+            .take_while(move |&&(p, _)| p == parent)
+            .map(|&(_, child)| child)
     }
 
     /// Says which checkpoint a state file belongs to.

@@ -74,6 +74,8 @@ Proposed layout, to be fixed by the M0 rows and then versioned:
 - The memory section may be an external file named by the manifest so a multi-GiB image is not copied.
 - Parsers refuse: a section outside the file, overlapping sections, a count or length past `Limits`, a required unknown
   section, a CRC mismatch. They skip unknown optional sections and preserve them on conversion.
+- There is no alignment padding: every byte after the directory belongs to exactly one body, and a reader refuses one
+  that belongs to none. Bodies may be in any order. A reader checks the whole directory before it computes a CRC.
 
 ### Sections this project writes (`machinekit_model::codec`)
 
@@ -84,7 +86,8 @@ Proposed layout, to be fixed by the M0 rows and then versioned:
 | 5 | per-VP MSR lists | 1 |
 
 These three are written with the required flag, and a reader refuses one without it, or with another payload version.
-A section with no record is not written. Every other section is kept as bytes, with its flag, and written again.
+A section with no record is not written, and a reader refuses one: it would be lost by writing the state again. Every
+other section is kept as bytes, with its flag, and written again.
 
 Each body is `u16` payload version, `u16` zero, `u32` record count, then the records, with nothing after the last.
 Zero fields are checked.

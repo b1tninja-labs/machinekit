@@ -344,3 +344,29 @@ fn a_kind_zero_blob_beside_an_xsave_area_is_written_back() {
     let back = MachineState::from_bytes(&bytes, &Limits::default()).unwrap();
     assert_eq!(back, machine);
 }
+
+/// Writing the state again would drop a state section that has no record, so the reader refuses one.
+#[test]
+fn a_state_section_with_no_record_is_refused() {
+    let limits = Limits::default();
+    let body = [1, 0, 0, 0, 0, 0, 0, 0];
+    for id in [SECTION_REGISTERS, SECTION_BLOBS, SECTION_MSRS] {
+        let bytes = Container {
+            minor: 0,
+            sections: vec![machinekit_core::container::Section::new(id, true, &body)],
+        }
+        .to_bytes(&limits)
+        .unwrap();
+        let got = MachineState::from_bytes(&bytes, &limits);
+        assert!(
+            matches!(
+                got,
+                Err(Error::Invalid {
+                    field: "record count",
+                    ..
+                })
+            ),
+            "section {id}: {got:?}"
+        );
+    }
+}

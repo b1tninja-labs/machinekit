@@ -63,16 +63,27 @@ parts the returned machine holds it.
 `GuestMemory` reads a guest-physical range and reports holes; flat-dump and sparse-range implementations live in
 `machinekit-mem`, with guest-virtual translation over the trait.
 
-`ElfCoreMemory` reads an ELF core file from the caller's bytes. `p_paddr` of each `PT_LOAD` header is taken as the
-guest-physical address, which is assumed: the gABI leaves core file contents unspecified, and nothing in a file says
-whether it is a dump of physical memory or of a process. Bytes a segment has in memory but not in the file are holes.
-Segments may overlap in physical addresses where at every shared address both hold the same file byte or neither holds
-one; any other overlap is refused, so no byte is picked over another. That rule is this project's own and rests on the
-file's bytes, not on a producer. **Verified**: the header layout, against the gABI. **Assumed**: the meaning of
-`p_paddr`. **Not known**: what Linux kdump or QEMU write there, including any value for "no physical address" (none is
-treated specially) and whether their ranges overlap, because their sources are not imported into `primarysource`
-(`ROADMAP.md`). `machinekit mem` uses the reader (§CLI). There is no reader for Windows crash dumps or LiME files, for
-want of a layout to cite (`ROADMAP.md` M8).
+`ElfCoreMemory` reads an ELF core file from the caller's bytes, and `ElfCoreSource` from a `ReadAt` source the caller
+supplies (a length and an exact read at an offset; the library opens no file). Both run the same checks. `p_paddr` of
+each `PT_LOAD` header is taken as the guest-physical address, which is assumed: the gABI leaves core file contents
+unspecified, and nothing in a file says whether it is a dump of physical memory or of a process. Bytes a segment has in
+memory but not in the file are holes. Segments may overlap in physical addresses where at every shared address both
+hold the same file byte or neither holds one; any other overlap is refused, so no byte is picked over another. That
+rule is this project's own and rests on the file's bytes, not on a producer. **Verified**: the header layout, against
+the gABI. **Assumed**: the meaning of `p_paddr`. **Not known**: what Linux kdump or QEMU write there, including any
+value for "no physical address" (none is treated specially) and whether their ranges overlap, because their sources are
+not imported into `primarysource` (`ROADMAP.md`). `machinekit mem` uses `ElfCoreSource` (§CLI). There is no reader for
+Windows crash dumps or LiME files, for want of a layout to cite (`ROADMAP.md` M8).
+
+`ElfCoreSource` reads the ELF header, section header 0 when the program-header count is there, and each program header
+into fixed buffers, so no allocation grows with the file; the segment and range lists are bounded by `max_count` and
+the allocation limits, and the size of the source by `max_input`. Overlapping segments are compared as fully as by
+`ElfCoreMemory`, under the same work bound (the file length plus the program-header count, in compared bytes), 8 KiB
+from each side at a time; segments that name the same place in the file are not read for it. A file built of overlaps
+can therefore make opening read up to about twice its length. Segment bytes are otherwise read only when asked for.
+Unlike bytes held in memory, the source can change after it was checked, which the reader does not detect (a file that
+shrank fails the read): the caller must give it a file that nothing is writing. A read that fails returns an error,
+zeroes the buffer and keeps the cause in `failure`; it is never reported as a hole.
 
 ## Bounds
 
@@ -116,19 +127,20 @@ and exit 2. A `chain` command needs an AVHDX reader: `machinekit-chain` reads a 
 read as a core file and any other as a flat dump; `--format raw` reads an ELF file as bytes, `--format elf` insists on
 a core file, and a file that fails as a core file is never read as a flat dump instead. In a core file `p_paddr` is
 **assumed** to be the guest-physical address (§Memory); `--base` belongs to a flat dump and is refused with a core
-file. A flat dump stays on disk and each read seeks to what it needs. A core file is **read whole into memory**,
-because `ElfCoreMemory` borrows its bytes, so it may be at most 256 MiB (`Limits::max_alloc` by default) and a larger
-one is refused; no option raises that. One `mem read` prints at most 16 MiB. `mem read` shows a missing byte as `??`
-and names each hole by address and length on standard error. `mem` exits 0, 1 when bytes are missing, the address has
-no translation, or a core file is corrupt or past a limit, and 2 for usage (including a longer `mem read` than it
-prints) or a file that cannot be read.
+file. Neither kind of file is loaded whole: each read seeks to what it needs, after the headers of a core file have
+been checked (§Memory). A core file may be at most 64 GiB (`Limits::max_input` by default) and no option raises that; a
+flat dump has no such bound. One `mem read` prints at most 16 MiB. `mem read` shows a missing byte as `??` and names
+each hole by address and length on standard error. `mem` exits 0, 1 when bytes are missing, the address has no
+translation, or a core file is corrupt or past a limit, and 2 for usage (including a longer `mem read` than it prints)
+or a file that cannot be read.
 
 Exit codes: 0 clean, 1 findings, 2 usage or unreadable input. `validate` and `diff` report a corrupt file or a
 limit as 2. In `validate`, warnings and `unknown` findings do not change the exit status. `--json` output through a sibling JSON crate if the fit
 check passes; otherwise hand-written (row to be added).
 
 `convert` reads an `mkstate` file and writes a new one in this project's canonical layout (sections 3, 4 and 5 first,
-then the others in their order, bodies with no gaps; bytes of the input that belong to no section are not kept). It
+then the others in their order, bodies with no gaps; an input with bytes that belong to no section, or with a state
+section of no record, is refused as corrupt, `docs/formats.md` §4). It
 is the only input and the only target: the other sources of `machinekit-convert` have no file form, its WHP target is
 register values, and `--to whp`, `kvm`, `xen`, `qemu` or `hyperv-vmrs` is refused by name. It works with every feature
 set. It prints the loss report, one line per entry and a summary, or with `--json` one object (`input`, `output`, `to`,

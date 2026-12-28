@@ -64,40 +64,61 @@ fn check(limit: &'static str, value: u64, max: u64) -> Result<()> {
 
 impl GuestMemory for SparseMemory<'_> {
     fn read(&self, gpa: u64, buf: &mut [u8]) -> Result<Vec<Hole>> {
-        let end = end_of(gpa, buf.len())?;
-        buf.fill(0);
-        let mut holes = Vec::new();
-        let mut at = gpa;
-        let first = self
-            .ranges
-            .partition_point(|(start, bytes)| start + bytes.len() as u64 <= gpa);
-        for &(start, bytes) in &self.ranges[first..] {
-            if start >= end {
-                break;
-            }
-            if start > at {
-                holes.push(Hole {
-                    gpa: at,
-                    len: start - at,
-                });
-                at = start;
-            }
-            let stop = end.min(start + bytes.len() as u64);
-            // Each difference is bounded by `buf.len()` or `bytes.len()`, so it fits `usize`.
-            let len = usize::try_from(stop - at).unwrap_or(0);
-            let from = usize::try_from(at - start).unwrap_or(0);
-            let to = usize::try_from(at - gpa).unwrap_or(0);
-            buf[to..to + len].copy_from_slice(&bytes[from..from + len]);
-            at = stop;
+        read_ranges(
+            &self.ranges,
+            gpa,
+            buf,
+            |bytes| bytes.len() as u64,
+            |bytes, from, out| {
+                // Within `bytes`, so it fits `usize`.
+                let from = usize::try_from(from).unwrap_or(0);
+                out.copy_from_slice(&bytes[from..from + out.len()]);
+                Ok(())
+            },
+        )
+    }
+}
+
+/// [`GuestMemory::read`] over ranges that are sorted by start, none empty, none overlapping, no end past
+/// `u64::MAX`. `length` gives the size of a range and `copy` fills `out` from an offset within it.
+pub(crate) fn read_ranges<T>(
+    ranges: &[(u64, T)],
+    gpa: u64,
+    buf: &mut [u8],
+    length: impl Fn(&T) -> u64,
+    mut copy: impl FnMut(&T, u64, &mut [u8]) -> Result<()>,
+) -> Result<Vec<Hole>> {
+    let end = end_of(gpa, buf.len())?;
+    buf.fill(0);
+    let mut holes = Vec::new();
+    let mut at = gpa;
+    let first = ranges.partition_point(|(start, range)| start + length(range) <= gpa);
+    for (start, range) in &ranges[first..] {
+        let start = *start;
+        if start >= end {
+            break;
         }
-        if at < end {
+        if start > at {
             holes.push(Hole {
                 gpa: at,
-                len: end - at,
+                len: start - at,
             });
+            at = start;
         }
-        Ok(holes)
+        let stop = end.min(start + length(range));
+        // Each difference is bounded by `buf.len()`, so it fits `usize`.
+        let len = usize::try_from(stop - at).unwrap_or(0);
+        let to = usize::try_from(at - gpa).unwrap_or(0);
+        copy(range, at - start, &mut buf[to..to + len])?;
+        at = stop;
     }
+    if at < end {
+        holes.push(Hole {
+            gpa: at,
+            len: end - at,
+        });
+    }
+    Ok(holes)
 }
 
 #[cfg(test)]

@@ -201,3 +201,83 @@ fn every_bit_flip_is_survived() {
         }
     }
 }
+
+/// A container written by hand: each entry is `(id, offset, length, crc)`, then `tail` as the rest of the file.
+fn by_hand(entries: &[(u32, u64, u64, u32)], tail: &[u8]) -> Vec<u8> {
+    let total = HEADER_LEN + entries.len() * ENTRY_LEN + tail.len();
+    let mut bytes = b"MKSTATE\0".to_vec();
+    bytes.extend_from_slice(&[1, 0, 0, 0]);
+    bytes.extend_from_slice(&u32::try_from(entries.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&(total as u64).to_le_bytes());
+    for &(id, offset, length, crc) in entries {
+        bytes.extend_from_slice(&id.to_le_bytes());
+        bytes.extend_from_slice(&[0; 4]);
+        bytes.extend_from_slice(&offset.to_le_bytes());
+        bytes.extend_from_slice(&length.to_le_bytes());
+        bytes.extend_from_slice(&crc.to_le_bytes());
+        bytes.extend_from_slice(&[0; 4]);
+    }
+    bytes.extend_from_slice(tail);
+    bytes
+}
+
+/// No CRC is computed until the whole directory has been accepted: every CRC here is wrong, and the refusal is the
+/// directory's. Otherwise many entries naming one large body cost its length each.
+#[test]
+fn the_directory_is_checked_before_any_crc() {
+    let start = (HEADER_LEN + 2 * ENTRY_LEN) as u64;
+    let overlap = by_hand(&[(100, start, 4, 1), (101, start, 4, 1)], b"body");
+    assert!(refusal(&overlap).contains("overlap"));
+    let outside = by_hand(&[(100, start, 4, 1), (101, start, 5, 1)], b"body");
+    assert!(refusal(&outside).contains("outside the file"));
+    let repeated = by_hand(&[(100, start, 4, 1), (100, start + 4, 0, 0)], b"body");
+    assert!(refusal(&repeated).contains("repeated"));
+}
+
+/// Neither the reader nor the writer may take time quadratic in the section count, whatever order the ids are in.
+#[test]
+fn descending_ids_are_not_quadratic() {
+    let count = Limits::default().max_count;
+    let count = u32::try_from(count).unwrap();
+    let start = HEADER_LEN as u64 + u64::from(count) * ENTRY_LEN as u64;
+    let entries: Vec<_> = (0..count).rev().map(|i| (100 + i, start, 0, 0)).collect();
+    let bytes = by_hand(&entries, b"");
+    let began = std::time::Instant::now();
+    let parsed = Container::parse(&bytes, &Limits::default()).unwrap();
+    assert_eq!(parsed.to_bytes(&Limits::default()).unwrap(), bytes);
+    let took = began.elapsed();
+    assert!(took.as_secs() < 30, "{took:?}");
+}
+
+/// Bytes after the directory that no body covers would be lost by writing the container again.
+#[test]
+fn uncovered_bytes_are_refused() {
+    let start = (HEADER_LEN + 2 * ENTRY_LEN) as u64;
+    let (ab, cd) = (crc32c(b"ab"), crc32c(b"cd"));
+    for (name, entries, tail) in [
+        (
+            "before",
+            [(100, start + 1, 2, ab), (101, start + 3, 2, cd)],
+            &b"xabcd"[..],
+        ),
+        (
+            "between",
+            [(100, start, 2, ab), (101, start + 3, 2, cd)],
+            b"abxcd",
+        ),
+        (
+            "after",
+            [(100, start, 2, ab), (101, start + 2, 2, cd)],
+            b"abcdx",
+        ),
+        ("all", [(100, start, 0, 0), (101, start, 0, 0)], b"x"),
+    ] {
+        let reason = refusal(&by_hand(&entries, tail));
+        assert!(reason.contains("belong to no section"), "{name}: {reason}");
+    }
+    // Bodies need not be in directory order, and an empty one may name any place in the bodies.
+    let swapped = by_hand(&[(100, start + 2, 2, cd), (101, start, 2, ab)], b"abcd");
+    assert!(Container::parse(&swapped, &Limits::default()).is_ok());
+    let empty = by_hand(&[(100, start + 1, 0, 0), (101, start, 2, ab)], b"ab");
+    assert!(Container::parse(&empty, &Limits::default()).is_ok());
+}

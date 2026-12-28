@@ -341,20 +341,41 @@ fn mem_elf_refusals() {
         "{err}"
     );
 
-    // One byte more than is read whole. Only the length is set, and a flat read of it loads nothing more.
-    let big = fs::File::create(&file).unwrap();
-    let max = Limits::default().max_alloc;
-    (&big).write_all(b"\x7fELF").unwrap();
-    big.set_len(max + 1).unwrap();
-    drop(big);
-    let (code, _, err) = run_mem("read", &file, "0 4");
-    assert_eq!(code, Some(1));
-    assert!(err.contains("read whole"), "{err}");
-    assert_eq!(run_mem("read", &file, "0 4 --format raw").0, Some(0));
-
     let missing = dir.0.join("missing");
     assert_eq!(run_mem("read", &missing, "0 1 --format elf").0, Some(2));
     assert_eq!(run_mem("read", &dir.0, "0 1 --format elf").0, Some(2));
+}
+
+#[cfg(feature = "mem")]
+#[test]
+fn mem_elf_large() {
+    let dir = TempDir::new("mem-elf-large");
+    let file = dir.0.join("large.core");
+    // More than may be read whole. Only the headers, the first bytes and the length are written.
+    let memsz = Limits::default().max_alloc + 4096;
+    let mut bytes = elf_core(&[(0x1000, b"", memsz)]);
+    // p_filesz of the only segment.
+    bytes[96..104].copy_from_slice(&memsz.to_le_bytes());
+    bytes.extend_from_slice(b"first bytes");
+    let big = fs::File::create(&file).unwrap();
+    (&big).write_all(&bytes).unwrap();
+    big.set_len(120 + memsz).unwrap();
+    drop(big);
+
+    let (code, out, err) = run_mem("read", &file, "0x1000 11");
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert!(out.ends_with("|first bytes|\n"), "{out}");
+    let (code, out, err) = run_mem("read", &file, &format!("{} 4", 0x1000 + memsz - 4));
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert!(out.contains(" 00 00 00 00 "), "{out}");
+
+    // A file one byte short of what its header says is refused before anything is printed.
+    let big = fs::OpenOptions::new().write(true).open(&file).unwrap();
+    big.set_len(119 + memsz).unwrap();
+    drop(big);
+    let (code, out, err) = run_mem("read", &file, "0x1000 11");
+    assert_eq!((code, out.as_str()), (Some(1), ""));
+    assert!(err.contains("truncated segment data"), "{err}");
 }
 
 #[test]
@@ -423,4 +444,51 @@ fn features() {
         usage.contains("ASSUMED to be the guest-physical"),
         cfg!(feature = "mem")
     );
+}
+
+/// What is not a regular file is named as such before it is opened: opening a FIFO blocks until it has a writer.
+#[test]
+fn only_a_regular_file_is_opened() {
+    let dir = std::env::temp_dir().join(format!("machinekit-not-a-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = run(&["inspect".as_ref(), dir.as_os_str()]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("not a regular file"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_does_not_block() {
+    use std::process::{Command, Stdio};
+
+    let path = std::env::temp_dir().join(format!("machinekit-fifo-{}", std::process::id()));
+    assert!(
+        Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_machinekit"))
+        .arg("inspect")
+        .arg(&path)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let began = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if began.elapsed().as_secs() >= 30 {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(status.and_then(|s| s.code()), Some(2));
 }

@@ -1,7 +1,12 @@
 //! ELF core files built by hand from the gABI field order, including malformed ones. No producer's file is used.
+//!
+//! [`open`] makes both readers of each file and requires the same answer of them.
+
+use std::cell::Cell;
+use std::io;
 
 use machinekit_core::{Error, Limits};
-use machinekit_mem::{ElfCoreMemory, GuestMemory, Hole};
+use machinekit_mem::{ElfCoreMemory, ElfCoreSource, ElfSourceError, GuestMemory, Hole, ReadAt};
 
 /// One program header and the file bytes it points to.
 #[derive(Clone, Copy)]
@@ -125,8 +130,35 @@ fn patch(bytes: &mut [u8], at: usize, value: u64, width: usize) {
     bytes[at..at + width].copy_from_slice(&value.to_le_bytes()[..width]);
 }
 
+/// The reader over the bytes, after checking that the reader over a source agrees with it: the same refusal, or
+/// the same bytes and holes at every probed address.
+fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<ElfCoreMemory<'a>, Error> {
+    let whole = ElfCoreMemory::new(bytes, limits);
+    let lazy = match ElfCoreSource::new(bytes, limits) {
+        Ok(lazy) => Ok(lazy),
+        Err(ElfSourceError::Format(error)) => Err(error),
+        Err(ElfSourceError::Io(error)) => panic!("{error}"),
+    };
+    match (&whole, &lazy) {
+        (Ok(whole), Ok(lazy)) => {
+            for gpa in [0, 1, 0x10, 0xFFE, 0x1000, 0x1004, 0x2000, u64::MAX - 32] {
+                let (mut a, mut b) = ([0xAA; 32], [0x55; 32]);
+                assert_eq!(whole.read(gpa, &mut a), lazy.read(gpa, &mut b), "{gpa:#x}");
+                assert_eq!(a, b, "{gpa:#x}");
+            }
+        }
+        (Err(a), Err(b)) => assert_eq!(a, b),
+        _ => panic!(
+            "the readers disagree: {:?} and {:?}",
+            whole.as_ref().err(),
+            lazy.as_ref().err()
+        ),
+    }
+    whole
+}
+
 fn parse(bytes: &[u8]) -> Result<(), Error> {
-    ElfCoreMemory::new(bytes, &Limits::default()).map(|_| ())
+    open(bytes, &Limits::default()).map(|_| ())
 }
 
 fn field(bytes: &[u8]) -> &'static str {
@@ -153,7 +185,7 @@ fn reads_segments_by_physical_address_and_reports_holes() {
             load(0x100A, &[], 2),
             load(0x1004, &[3, 4], 2),
         ]);
-        let memory = ElfCoreMemory::new(&file, &Limits::default()).unwrap();
+        let memory = open(&file, &Limits::default()).unwrap();
         let mut buf = [0xAA; 16];
         let holes = memory.read(0xFFE, &mut buf).unwrap();
         assert_eq!(buf, [0, 0, 1, 2, 0, 0, 3, 4, 0, 0, 5, 6, 0, 0, 0, 0]);
@@ -181,7 +213,7 @@ fn reads_segments_by_physical_address_and_reports_holes() {
 #[test]
 fn no_load_segment_is_all_hole() {
     let file = LE64.core(&[]);
-    let memory = ElfCoreMemory::new(&file, &Limits::default()).unwrap();
+    let memory = open(&file, &Limits::default()).unwrap();
     let mut buf = [1; 4];
     assert_eq!(memory.read(0, &mut buf).unwrap(), [Hole { gpa: 0, len: 4 }]);
     assert_eq!(buf, [0; 4]);
@@ -208,7 +240,7 @@ fn every_bit_flip_is_answered() {
         for bit in 0..file.len() * 8 {
             let mut bad = file.clone();
             bad[bit / 8] ^= 1 << (bit % 8);
-            if let Ok(memory) = ElfCoreMemory::new(&bad, &Limits::default()) {
+            if let Ok(memory) = open(&bad, &Limits::default()) {
                 memory.read(0, &mut [0; 32]).unwrap();
             }
         }
@@ -260,7 +292,7 @@ fn accepts_overlap_that_agrees() {
             load(0x2000, &[7], 4),
             load(0x2002, &[], 4),
         ]);
-        let memory = ElfCoreMemory::new(&file, &Limits::default()).unwrap();
+        let memory = open(&file, &Limits::default()).unwrap();
         let mut buf = [0xAA; 8];
         let holes = memory.read(0x1000, &mut buf).unwrap();
         assert_eq!(buf, [1, 2, 3, 4, 5, 6, 0, 0]);
@@ -436,10 +468,180 @@ fn limits_are_applied() {
             },
         ),
     ] {
-        let error = ElfCoreMemory::new(&file, &limits).unwrap_err();
+        let error = open(&file, &limits).unwrap_err();
         assert!(
             matches!(error, Error::Limit { limit, .. } if limit == name),
             "{name}: {error}"
         );
     }
+}
+
+/// A file of any length that is not held in memory: `head`, then bytes that repeat every 251. It counts what is
+/// read from it.
+struct Synthetic {
+    head: Vec<u8>,
+    size: u64,
+    /// One byte that is not what the pattern says.
+    flipped: Option<u64>,
+    /// Reads that reach this offset fail.
+    broken: Cell<u64>,
+    read: Cell<u64>,
+}
+
+impl Synthetic {
+    /// `segments` as `(p_paddr, p_offset, length)`, each as long in memory as in the file.
+    fn new(size: u64, segments: &[(u64, u64, u64)]) -> Self {
+        let headers: Vec<Seg> = segments.iter().map(|s| load(s.0, &[], 0)).collect();
+        let mut head = LE64.core(&headers);
+        for (i, &(_, offset, len)) in segments.iter().enumerate() {
+            patch(&mut head, P_OFFSET + i * 56, offset, 8);
+            patch(&mut head, P_FILESZ + i * 56, len, 8);
+            patch(&mut head, P_MEMSZ + i * 56, len, 8);
+        }
+        Self {
+            head,
+            size,
+            flipped: None,
+            broken: Cell::new(u64::MAX),
+            read: Cell::new(0),
+        }
+    }
+
+    fn byte(&self, at: u64) -> u8 {
+        let index = usize::try_from(at).unwrap_or(usize::MAX);
+        let byte = self
+            .head
+            .get(index)
+            .copied()
+            .unwrap_or_else(|| u8::try_from(at % 251).unwrap());
+        byte ^ u8::from(self.flipped == Some(at))
+    }
+}
+
+impl ReadAt for Synthetic {
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let end = offset + buf.len() as u64;
+        if end > self.size || end > self.broken.get() {
+            return Err(io::Error::other("broken"));
+        }
+        for (i, byte) in buf.iter_mut().enumerate() {
+            *byte = self.byte(offset + i as u64);
+        }
+        self.read.set(self.read.get() + buf.len() as u64);
+        Ok(())
+    }
+}
+
+/// The ELF header and `count` program headers.
+const fn headers(count: u64) -> u64 {
+    64 + 56 * count
+}
+
+#[test]
+fn a_large_file_is_not_read_whole() {
+    const GIB: u64 = 1 << 30;
+    let file = Synthetic::new(9 * GIB, &[(0, 4096, 4 * GIB), (8 * GIB, 5 * GIB, 4 * GIB)]);
+    // Nothing here grows with the file.
+    let limits = Limits {
+        max_alloc: 4096,
+        max_total_alloc: 4096,
+        ..Limits::default()
+    };
+    let memory = ElfCoreSource::new(&file, &limits).unwrap();
+    assert_eq!(file.read.get(), headers(2));
+
+    let mut buf = [0; 16];
+    assert_eq!(memory.read(8 * GIB + 3 * GIB, &mut buf).unwrap(), []);
+    let expected: Vec<u8> = (0..16).map(|i| file.byte(8 * GIB + i)).collect();
+    assert_eq!(buf, expected[..]);
+    assert_eq!(file.read.get(), headers(2) + 16);
+    // Across the end of a segment: only the bytes it holds are read.
+    assert_eq!(
+        memory.read(4 * GIB - 8, &mut buf).unwrap(),
+        [Hole {
+            gpa: 4 * GIB,
+            len: 8
+        }]
+    );
+    assert_eq!(file.read.get(), headers(2) + 24);
+    assert!(memory.failure().is_none());
+
+    // The size is checked before anything is read.
+    let small = Limits {
+        max_input: 9 * GIB - 1,
+        ..limits
+    };
+    file.read.set(0);
+    assert!(matches!(
+        ElfCoreSource::new(&file, &small),
+        Err(ElfSourceError::Format(Error::Limit {
+            limit: "max_input",
+            ..
+        }))
+    ));
+    assert_eq!(file.read.get(), 0);
+}
+
+#[test]
+fn a_source_compares_overlaps_in_pieces() {
+    // Long enough to take several pieces; the places are a whole number of periods apart, so they agree.
+    let (len, first) = (100_000, 1000);
+    let second = first + 251 * 1000;
+    let segments = [(0, first, len), (0, second, len)];
+    let mut file = Synthetic::new(1 << 20, &segments);
+    ElfCoreSource::new(&file, &Limits::default()).unwrap();
+    assert_eq!(file.read.get(), headers(2) + 2 * len);
+    // The last byte of the overlap counts.
+    file.flipped = Some(second + len - 1);
+    assert!(matches!(
+        ElfCoreSource::new(&file, &Limits::default()),
+        Err(ElfSourceError::Format(Error::Invalid {
+            field: "p_paddr",
+            reason: "segment overlaps another segment with different bytes",
+            ..
+        }))
+    ));
+    // The very same place in the file is not read to be compared.
+    let same = Synthetic::new(1 << 20, &[(0, first, len), (0, first, len)]);
+    ElfCoreSource::new(&same, &Limits::default()).unwrap();
+    assert_eq!(same.read.get(), headers(2));
+}
+
+#[test]
+fn a_source_that_fails_is_reported() {
+    let segments = [(0, 1000, 64), (0, 1000 + 251, 64)];
+    let file = Synthetic::new(4096, &segments);
+    // In the ELF header, in the program headers and in the comparison of the overlap.
+    for broken in [0, 64, 1100] {
+        file.broken.set(broken);
+        assert!(
+            matches!(
+                ElfCoreSource::new(&file, &Limits::default()),
+                Err(ElfSourceError::Io(_))
+            ),
+            "{broken}"
+        );
+    }
+
+    file.broken.set(u64::MAX);
+    let memory = ElfCoreSource::new(&file, &Limits::default()).unwrap();
+    file.broken.set(1032);
+    let mut buf = [0xAA; 16];
+    memory.read(0, &mut buf).unwrap();
+    assert!(memory.failure().is_none());
+    buf.fill(0xAA);
+    assert_eq!(
+        memory.read(24, &mut buf),
+        Err(Error::Invalid {
+            field: "source",
+            offset: 1024,
+            reason: "could not be read"
+        })
+    );
+    assert_eq!(buf, [0; 16]);
+    assert_eq!(memory.failure().unwrap().to_string(), "broken");
 }

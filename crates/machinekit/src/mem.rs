@@ -1,8 +1,8 @@
 //! `machinekit mem`: reads and address translation over guest-physical memory in a flat dump or an ELF core file.
 //!
-//! The file is opened for reading only. A flat dump is never loaded whole: each read seeks to what it needs. An ELF
-//! core file **is** read whole into memory, because [`ElfCoreMemory`] borrows its bytes, so it may be no larger than
-//! [`input_max`]. `p_paddr` of each `PT_LOAD` header is **assumed** to be the guest-physical address.
+//! The file is opened for reading only and is never loaded whole. A read of a flat dump seeks to what it needs. An
+//! ELF core file has its headers read and checked first, through [`ElfCoreSource`], and then each read seeks the
+//! same way. `p_paddr` of each `PT_LOAD` header is **assumed** to be the guest-physical address.
 //!
 //! Without `--format`, a file that starts with the four bytes of the ELF magic is read as an ELF core file and any
 //! other as a flat dump. There is no fallback from one to the other: `--format raw` reads such a file as bytes.
@@ -15,11 +15,9 @@ use std::path::Path;
 
 use machinekit_core::{Error, Limits};
 use machinekit_mem::{
-    Access, ElfCoreMemory, GuestMemory, Hole, Paging, PagingMode, TranslateError, Vendor,
-    translate_traced,
+    Access, ElfCoreSource, ElfSourceError, GuestMemory, Hole, Paging, PagingMode, ReadAt,
+    TranslateError, Vendor, translate_traced,
 };
-
-use crate::{input_max, read_bounded};
 
 /// The most bytes one `mem read` prints.
 const MAX_DUMP: u64 = 1 << 24;
@@ -33,7 +31,7 @@ enum Format {
     Elf,
 }
 
-/// A flat dump left on disk: its first byte is at guest-physical `base`.
+/// A file left on disk. As a flat dump, its first byte is at guest-physical `base`.
 struct FileMemory {
     file: File,
     base: u64,
@@ -44,6 +42,10 @@ struct FileMemory {
 
 impl FileMemory {
     fn open(path: &Path, base: u64) -> io::Result<Self> {
+        // Asked before opening: opening a FIFO blocks until it has a writer.
+        if !std::fs::metadata(path)?.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
         let file = File::open(path)?;
         let meta = file.metadata()?;
         if !meta.is_file() {
@@ -78,23 +80,33 @@ impl FileMemory {
     }
 }
 
-/// The memory a command reads, in either format.
-enum Source<'a> {
-    Flat(FileMemory),
-    Elf(ElfCoreMemory<'a>),
+impl ReadAt for FileMemory {
+    fn size(&self) -> u64 {
+        self.len
+    }
+
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.fetch(offset, buf)
+    }
 }
 
-impl Source<'_> {
-    /// The first failure to read the file. Only a flat dump is still being read by now.
+/// The memory a command reads, in either format.
+enum Source {
+    Flat(FileMemory),
+    Elf(ElfCoreSource<FileMemory>),
+}
+
+impl Source {
+    /// The first failure to read the file.
     fn failure(&self) -> Option<String> {
         match self {
             Self::Flat(flat) => flat.failed.borrow().as_ref().map(ToString::to_string),
-            Self::Elf(_) => None,
+            Self::Elf(core) => core.failure().map(ToString::to_string),
         }
     }
 }
 
-impl GuestMemory for Source<'_> {
+impl GuestMemory for Source {
     fn read(&self, gpa: u64, buf: &mut [u8]) -> machinekit_core::Result<Vec<Hole>> {
         match self {
             Self::Flat(flat) => flat.read(gpa, buf),
@@ -164,14 +176,9 @@ fn number(text: &OsString) -> Option<u64> {
     }
 }
 
-/// Opens `path` in the format asked for, or the one its first bytes name. `bytes` receives an ELF core file. A
-/// refusal is said on standard error and returned as the exit status.
-fn open<'a>(
-    path: &Path,
-    base: Option<u64>,
-    format: Option<Format>,
-    bytes: &'a mut Vec<u8>,
-) -> Result<Source<'a>, u8> {
+/// Opens `path` in the format asked for, or the one its first bytes name. A refusal is said on standard error and
+/// returned as the exit status.
+fn open(path: &Path, base: Option<u64>, format: Option<Format>) -> Result<Source, u8> {
     let flat = match FileMemory::open(path, base.unwrap_or(0)) {
         Ok(flat) => flat,
         Err(error) => return Err(cannot_read(path, &error)),
@@ -196,23 +203,10 @@ fn open<'a>(
         eprintln!("machinekit: --base applies to a flat dump only{hint}");
         return Err(2);
     }
-    let limits = Limits::default();
-    let max = input_max(&limits);
-    if flat.len > max {
-        eprintln!(
-            "machinekit: {}: an ELF core file is read whole, and this one is {} bytes, more than {max}{hint}",
-            path.display(),
-            flat.len
-        );
-        return Err(1);
-    }
-    *bytes = match read_bounded(path, &limits) {
-        Ok(bytes) => bytes,
-        Err(error) => return Err(cannot_read(path, &error)),
-    };
-    match ElfCoreMemory::new(bytes, &limits) {
+    match ElfCoreSource::new(flat, &Limits::default()) {
         Ok(core) => Ok(Source::Elf(core)),
-        Err(error) => {
+        Err(ElfSourceError::Io(error)) => Err(cannot_read(path, &error)),
+        Err(ElfSourceError::Format(error)) => {
             eprintln!("machinekit: {}: {error}{hint}", path.display());
             Err(1)
         }
@@ -287,8 +281,7 @@ pub fn run(args: &[OsString]) -> Option<u8> {
     }
 
     let path = Path::new(path);
-    let mut bytes = Vec::new();
-    let memory = match open(path, base, format, &mut bytes) {
+    let memory = match open(path, base, format) {
         Ok(memory) => memory,
         Err(status) => return Some(status),
     };
@@ -310,7 +303,7 @@ pub fn run(args: &[OsString]) -> Option<u8> {
 }
 
 /// Sixteen bytes a line, `??` for a byte the dump does not hold.
-fn dump(out: &mut impl Write, memory: &Source<'_>, gpa: u64, len: u64) -> io::Result<u8> {
+fn dump(out: &mut impl Write, memory: &Source, gpa: u64, len: u64) -> io::Result<u8> {
     if gpa.checked_add(len).is_none() {
         eprintln!("machinekit: the range passes the end of the address space");
         return Ok(2);
@@ -323,6 +316,8 @@ fn dump(out: &mut impl Write, memory: &Source<'_>, gpa: u64, len: u64) -> io::Re
         let n = usize::try_from((len - done).min(16)).unwrap_or(16);
         let holes = match memory.read(at, &mut row[..n]) {
             Ok(holes) => holes,
+            // The caller says why the file could not be read.
+            Err(_) if memory.failure().is_some() => return Ok(2),
             Err(error) => {
                 eprintln!("machinekit: {error}");
                 return Ok(2);
@@ -379,7 +374,7 @@ fn dump(out: &mut impl Write, memory: &Source<'_>, gpa: u64, len: u64) -> io::Re
 /// Prints each entry the walk reads, then the mapping or why there is none.
 fn translation(
     out: &mut impl Write,
-    memory: &Source<'_>,
+    memory: &Source,
     paging: &Paging,
     gva: u64,
     access: Access,

@@ -6,7 +6,7 @@ mod memory;
 mod sparse;
 mod translate;
 
-pub use elf::ElfCoreMemory;
+pub use elf::{ElfCoreMemory, ElfCoreSource, ElfSourceError, ReadAt};
 pub use flat::FlatMemory;
 pub use memory::{GuestMemory, Hole};
 pub use sparse::SparseMemory;

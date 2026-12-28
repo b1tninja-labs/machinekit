@@ -13,7 +13,7 @@ mod mem;
 mod validate;
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -42,8 +42,8 @@ const MEM_USAGE: &str = "
            [--write] [--user] [--execute] [--no-nxe] [--no-wp] [--no-pse] [--no-gbyte]
 mem <file> is a flat dump or an ELF core file. Without --format, a file that starts with the ELF magic is
 read as an ELF core file; --format raw reads it as bytes. In a core file, p_paddr of each PT_LOAD header is
-ASSUMED to be the guest-physical address. A core file is read whole into memory and may be at most 256 MiB;
-a flat dump is not loaded. --base applies to a flat dump only.";
+ASSUMED to be the guest-physical address. Neither kind of file is loaded whole; a core file may be at most
+64 GiB. --base applies to a flat dump only.";
 #[cfg(not(feature = "mem"))]
 const MEM_USAGE: &str = "";
 
@@ -67,9 +67,15 @@ fn input_max(limits: &Limits) -> u64 {
 
 /// Reads a regular file no larger than [`input_max`].
 fn read_bounded(path: &Path, limits: &Limits) -> io::Result<Vec<u8>> {
+    let not_a_file = || io::Error::other("not a regular file");
+    // Asked before opening: opening a FIFO blocks until it has a writer.
+    if !fs::metadata(path)?.is_file() {
+        return Err(not_a_file());
+    }
     let file = File::open(path)?;
+    // Asked again of what was opened, in case the name now means something else.
     if !file.metadata()?.is_file() {
-        return Err(io::Error::other("not a regular file"));
+        return Err(not_a_file());
     }
     let max = input_max(limits);
     let mut bytes = Vec::new();

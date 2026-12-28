@@ -21,7 +21,8 @@ pub(crate) enum Value {
 }
 
 /// Reads exactly one value, with an optional UTF-8 byte order mark before it and whitespace around it.
-pub(crate) fn parse(bytes: &[u8], limits: &Limits) -> Result<Value> {
+pub(crate) fn parse(bytes: &[u8], budget: &mut Budget) -> Result<Value> {
+    let limits = *budget.limits();
     let length = bytes.len() as u64;
     if length > limits.max_input {
         return Err(Error::Limit {
@@ -34,7 +35,7 @@ pub(crate) fn parse(bytes: &[u8], limits: &Limits) -> Result<Value> {
         bytes,
         pos: 0,
         depth: 0,
-        limits: *limits,
+        limits,
     };
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
         return Err(reader.invalid("encoding", "UTF-16; the export must be UTF-8"));
@@ -42,7 +43,7 @@ pub(crate) fn parse(bytes: &[u8], limits: &Limits) -> Result<Value> {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         reader.pos = 3;
     }
-    let value = reader.value(&mut Budget::new(limits))?;
+    let value = reader.value(budget)?;
     reader.space();
     if reader.pos < bytes.len() {
         return Err(reader.invalid("document", "text after the value"));
@@ -332,6 +333,10 @@ impl Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(bytes: &[u8], limits: &Limits) -> Result<Value> {
+        super::parse(bytes, &mut Budget::new(limits))
+    }
 
     fn read(text: &str) -> Result<Value> {
         parse(text.as_bytes(), &Limits::default())

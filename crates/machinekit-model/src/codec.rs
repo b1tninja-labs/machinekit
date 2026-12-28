@@ -2,7 +2,8 @@
 //!
 //! Sections 3, 4 and 5 are decoded. Every other section the container accepts is kept as bytes with its required flag
 //! and written again. All integers are little-endian. Each decoded body starts with `u16` payload version, `u16` zero and
-//! `u32` record count, and its records are in ascending virtual processor order.
+//! `u32` record count, and its records are in ascending virtual processor order. A section with no record is neither
+//! written nor accepted.
 
 use std::collections::BTreeMap;
 
@@ -148,7 +149,7 @@ impl Vps {
     }
 }
 
-/// Reads the body header, calls `record` once per record and refuses bytes after the last.
+/// Reads the body header, refuses a count of zero, calls `record` once per record and refuses bytes after the last.
 fn records<'a>(
     section: &Section<'a>,
     limits: &Limits,
@@ -167,7 +168,11 @@ fn records<'a>(
         return Err(invalid("payload version", at, "unsupported"));
     }
     zero16(&mut c, "payload reserved")?;
+    let at = c.offset();
     let count = c.u32("record count")?;
+    if count == 0 {
+        return Err(invalid("record count", at, "a section with no record"));
+    }
     count_within(u64::from(count), limits)?;
     for _ in 0..count {
         record(&mut c)?;

@@ -274,3 +274,57 @@ fn a_long_chain_and_a_long_cycle() {
         matches!(&tree.findings[..], [Finding::Cycle { records }] if records.len() == count + 1)
     );
 }
+
+#[test]
+fn asking_every_node_for_its_children_is_not_quadratic() {
+    let count = 60_000;
+    let objects: Vec<String> = (0..count)
+        .map(|i| {
+            let of = if i == 0 {
+                String::new()
+            } else {
+                format!("n{}", i - 1)
+            };
+            child(&format!("n{i}"), &of)
+        })
+        .collect();
+    let tree = read(&objects);
+    let began = std::time::Instant::now();
+    for i in 0..count {
+        let want: &[usize] = if i + 1 == count { &[] } else { &[i + 1] };
+        assert!(tree.children(i).eq(want.iter().copied()), "node {i}");
+    }
+    assert_eq!(tree.children(count).count(), 0);
+    let took = began.elapsed();
+    assert!(took.as_secs() < 5, "{took:?}");
+}
+
+#[test]
+fn nodes_are_charged_to_the_budget() {
+    let text = format!("[{}]", ["{}"; 100].join(","));
+    let nodes = 100 * size_of::<machinekit_chain::tree::Node>() as u64;
+    let base = Limits::default();
+    for (name, limits) in [
+        (
+            "max_alloc",
+            Limits {
+                max_alloc: nodes - 1,
+                ..base
+            },
+        ),
+        // The document and the nodes each fit; together they do not.
+        (
+            "max_total_alloc",
+            Limits {
+                max_total_alloc: nodes,
+                ..base
+            },
+        ),
+    ] {
+        let got = Tree::parse(text.as_bytes(), &limits);
+        assert!(
+            matches!(got, Err(Error::Limit { limit, .. }) if limit == name),
+            "{name}: {got:?}"
+        );
+    }
+}

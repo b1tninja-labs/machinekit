@@ -6,7 +6,11 @@
 //!
 //! Beyond §4, the reader and writer also refuse a repeated id, an undefined flag bit, a nonzero reserved field,
 //! bytes after the total length, a body that starts inside the header or directory, and a major version other than
-//! [`MAJOR`].
+//! [`MAJOR`]. The reader also refuses a byte after the directory that no body covers: there is no padding.
+//!
+//! The reader checks the whole directory before it computes any CRC, so the bytes it sums are at most the file's.
+
+use std::collections::BTreeSet;
 
 use crate::limits::within;
 use crate::{Budget, Cursor, Error, Limits, Result};
@@ -124,13 +128,34 @@ fn charge_directory(budget: &mut Budget, count: u64, limits: &Limits) -> Result<
     budget.charge_items::<(u64, u64)>(count)
 }
 
-/// The rules a section must meet whether it is read or written.
-fn check_section(seen: &[u32], id: u32, required: bool, at: u64) -> Result<()> {
+/// The rules a section must meet whether it is read or written. `seen` collects the ids.
+fn check_section(seen: &mut BTreeSet<u32>, id: u32, required: bool, at: u64) -> Result<()> {
     if required && section_name(id).is_none() {
         return Err(invalid("section id", at, "unknown required section"));
     }
-    if seen.binary_search(&id).is_ok() {
+    if !seen.insert(id) {
         return Err(invalid("section id", at, "repeated section id"));
+    }
+    Ok(())
+}
+
+/// Refuses bodies that overlap, and bytes between `start` and `end` that are in none of them. `extents` are the
+/// bodies that are not empty, each already within that range.
+fn check_cover(extents: &mut [(u64, u64)], start: u64, end: u64) -> Result<()> {
+    extents.sort_unstable();
+    if let Some(pair) = extents.windows(2).find(|pair| pair[1].0 < pair[0].1) {
+        return Err(invalid("section offset", pair[1].0, "sections overlap"));
+    }
+    let mut covered = start;
+    for &(from, to) in extents.iter().chain(&[(end, end)]) {
+        if from > covered {
+            return Err(invalid(
+                "section offset",
+                covered,
+                "bytes belong to no section",
+            ));
+        }
+        covered = to;
     }
     Ok(())
 }
@@ -200,7 +225,7 @@ impl<'a> Container<'a> {
         // The directory fits in the input, so `count` fits in a `usize`.
         let capacity = usize::try_from(count).unwrap_or(0);
         let mut sections = Vec::with_capacity(capacity);
-        let mut seen: Vec<u32> = Vec::with_capacity(capacity);
+        let mut seen = BTreeSet::new();
         let mut extents = Vec::with_capacity(capacity);
         for _ in 0..count {
             let at = c.offset();
@@ -208,7 +233,8 @@ impl<'a> Container<'a> {
             let flags = c.u32("section flags")?;
             let offset = c.u64("section offset")?;
             let length = c.u64("section length")?;
-            let crc = c.u32("section crc")?;
+            // Checked below, once the whole directory has passed.
+            c.u32("section crc")?;
             if c.u32("section reserved")? != 0 {
                 return Err(invalid("section reserved", at + 28, "not zero"));
             }
@@ -216,10 +242,7 @@ impl<'a> Container<'a> {
                 return Err(invalid("section flags", at + 4, "undefined flag bit"));
             }
             let required = flags & FLAG_REQUIRED != 0;
-            check_section(&seen, id, required, at)?;
-            if let Err(slot) = seen.binary_search(&id) {
-                seen.insert(slot, id);
-            }
+            check_section(&mut seen, id, required, at)?;
             within("max_alloc", length, limits.max_alloc)?;
             if offset < bodies_start {
                 return Err(invalid("section offset", at + 8, "inside the directory"));
@@ -233,9 +256,6 @@ impl<'a> Container<'a> {
                 .zip(usize::try_from(end).ok())
                 .and_then(|(from, to)| input.get(from..to))
                 .ok_or_else(|| invalid("section offset", at + 8, "outside the file"))?;
-            if crc32c(body) != crc {
-                return Err(invalid("section crc", at + 24, "CRC-32C mismatch"));
-            }
             if length != 0 {
                 extents.push((offset, end));
             }
@@ -246,10 +266,18 @@ impl<'a> Container<'a> {
                 body,
             });
         }
-        extents.sort_unstable();
-        for pair in extents.windows(2) {
-            if pair[1].0 < pair[0].1 {
-                return Err(invalid("section offset", pair[1].0, "sections overlap"));
+        check_cover(&mut extents, bodies_start, total)?;
+
+        // The bodies are disjoint, so this reads no byte of the file twice.
+        let mut entry = Cursor::new(input, 0);
+        entry.take("header", HEADER_LEN)?;
+        for section in &sections {
+            let at = entry.offset();
+            entry.take("section entry", 24)?;
+            let crc = entry.u32("section crc")?;
+            entry.u32("section reserved")?;
+            if crc32c(section.body) != crc {
+                return Err(invalid("section crc", at + 24, "CRC-32C mismatch"));
             }
         }
         Ok(Self { minor, sections })
@@ -267,12 +295,9 @@ impl<'a> Container<'a> {
             .map_err(|_| invalid("section count", 12, "does not fit in 32 bits"))?;
         let bodies_start = HEADER_LEN as u64 + u64::from(count) * ENTRY_LEN as u64;
         let mut total = bodies_start;
-        let mut seen: Vec<u32> = Vec::with_capacity(self.sections.len());
+        let mut seen = BTreeSet::new();
         for s in &self.sections {
-            check_section(&seen, s.id, s.required, total)?;
-            if let Err(slot) = seen.binary_search(&s.id) {
-                seen.insert(slot, s.id);
-            }
+            check_section(&mut seen, s.id, s.required, total)?;
             within("max_alloc", s.body.len() as u64, limits.max_alloc)?;
             total = total.saturating_add(s.body.len() as u64);
         }
