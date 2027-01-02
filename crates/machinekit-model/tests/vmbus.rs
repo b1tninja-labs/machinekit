@@ -109,6 +109,41 @@ fn every_problem_is_named() {
     );
 }
 
+/// `linuxhv:vmbus§1`: each of the two rings is a header page followed by the ring's own memory.
+#[test]
+fn each_ring_needs_its_header_and_a_data_page() {
+    for (offset, fits) in [(0, false), (1, false), (2, true), (3, false), (4, false)] {
+        let mut state = good();
+        state.channels[0].open = Some(open(10, offset));
+        let want: &[VmbusProblem] = if fits {
+            &[]
+        } else {
+            &[VmbusProblem::RingOffsetOutside(1)]
+        };
+        assert_eq!(state.problems(), want, "offset {offset} of 4 pages");
+    }
+}
+
+/// `linuxsrc:include/linux/hyperv.h@ffc253263a13§block_VERSION_WS2008`.
+#[test]
+fn known_versions() {
+    assert_eq!(
+        ProtocolVersion::KNOWN.map(|v| v.0),
+        [
+            0x0000_000D,
+            0x0001_0001,
+            0x0002_0004,
+            0x0003_0000,
+            0x0004_0000,
+            0x0004_0001,
+            0x0005_0000,
+            0x0005_0001,
+            0x0005_0002,
+            0x0005_0003,
+        ]
+    );
+}
+
 fn range_bytes() -> Vec<u8> {
     let mut out = Vec::new();
     // 8192 bytes starting 16 bytes into a page touch three pages.

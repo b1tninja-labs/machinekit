@@ -1,19 +1,33 @@
 //! `VMBus` state: the offered channels, their open state, the GPADL table, monitor pages and connection version.
 //!
-//! `VMBus` is not part of the Hyper-V TLFS. Sources, therefore mostly implementations:
+//! This is the guest's side of the protocol, as one guest implementation and Microsoft's documents describe it. How
+//! Hyper-V's host side holds the state is unknown. Sources, read through `primarysource`; `hyperv.h` is
+//! `linuxsrc:include/linux/hyperv.h@ffc253263a13` (Linux v6.6, as are the other `linuxsrc` files; cite only, no
+//! source text is copied):
 //!
-//! - **As implemented by Linux v6.6** (cite only; facts read through a summarising web fetch, not verbatim, and no
-//!   source text is copied): `include/linux/hyperv.h` (version numbers as `major << 16 | minor`, the offer, open and
-//!   GPADL message fields, the two-ring offset), `drivers/hv/connection.c` (two monitor pages: index 0 host to
-//!   guest, index 1 guest to host), `drivers/hv/hyperv_vmbus.h`.
-//! - Linux `Documentation/virt/hyperv/vmbus.rst` and `hibernation.rst`: class and instance GUIDs, relids changing
-//!   between boots, sub-channels, ring buffers described by a GPADL.
-//! - The monitor page layout: `tlfs-6.0b` §11.10.8 (Microsoft's 6.0b PDF, local copy; the current pages in
-//!   `primarysource` do not carry it).
+//! - Versions, `major << 16 | minor`: `hyperv.h` §`block_VERSION_WS2008`. Linux v6.6 offers 2.4 and later
+//!   (`drivers/hv/connection.c` §`vmbus_versions`).
+//! - Offers: `hyperv.h` §`struct vmbus_channel_offer` and §`struct vmbus_channel_offer_channel`.
+//! - Open: `hyperv.h` §`struct vmbus_channel_open_channel`. The host-to-guest ring follows the guest-to-host ring in
+//!   one GPADL, and the offset counts 4 KiB pages (`drivers/hv/channel.c` §`__vmbus_open`). Each ring is a header
+//!   page and then its data (`linuxhv:vmbus§1`).
+//! - GPADLs: `hyperv.h` §`struct gpa_range` and §`struct vmbus_channel_gpadl_header`, which says the frame count is
+//!   the number of pages that the byte count and offset span. `drivers/hv/channel.c` §`create_gpadl_header` splits
+//!   the frames over a header and body messages; [`GpaRange::parse_list`] takes them joined.
+//! - Class and instance GUIDs: `linuxhv:vmbus§5`. A sub-channel has its primary's two GUIDs and a non-zero index:
+//!   `hyperv.h` §`struct vmbus_channel`, `drivers/hv/channel_mgmt.c` §`vmbus_process_offer`.
+//! - Monitor pages: two, host to guest then guest to host (`drivers/hv/hyperv_vmbus.h`
+//!   §`struct vmbus_connection`), their addresses given when the guest connects (`drivers/hv/connection.c`
+//!   §`vmbus_negotiate_version`). Monitor id `n` is bit `n % 32` of trigger group `n / 32`
+//!   (`drivers/hv/channel_mgmt.c` §`vmbus_setup_channel_state`, `drivers/hv/channel.c` §`vmbus_setevent`).
+//! - The monitor page layout: `tlfs-6.0b§11.10`, and the same offsets in `drivers/hv/hyperv_vmbus.h`
+//!   §`struct hv_monitor_page`.
 //!
-//! **Inferred, not read:** the number of page frames of a GPA range is the number of 4 KiB pages it touches;
-//! monitor id `n` is bit `n % 32` of trigger group `n / 32`; a sub-channel shares its primary channel's class and
-//! instance GUIDs and differs in sub-channel index. How Hyper-V's own host side holds this state is unknown.
+//! **Assumed, not read:** several ranges in one GPADL lie back to back (Linux sends one); an empty range, or an
+//! offset of a page or more, is refused; two channels never share a monitor id.
+//!
+//! **Not held:** an offer's user-defined bytes (120, with the pipe mode) and dedicated-interrupt bit, the bytes an
+//! open passes to the host, and the connection's interrupt page, message connection id and message target processor.
 
 use machinekit_core::{Budget, Cursor, Error, Limits, Result};
 
@@ -284,7 +298,7 @@ pub enum VmbusProblem {
     RingGpadlMissing(u32),
     /// An open channel's ring GPADL belongs to another channel; the relid.
     RingGpadlOfOtherChannel(u32),
-    /// The downstream ring does not start inside the ring GPADL; the relid.
+    /// The downstream offset leaves one ring of the ring GPADL without a header page and a data page; the relid.
     RingOffsetOutside(u32),
     /// A monitor id of 128 or more; the relid.
     MonitorIdOutOfRange(u32),
@@ -372,7 +386,7 @@ impl VmbusState {
                 }
                 Some(g) => {
                     let offset = u64::from(open.downstream_page_offset);
-                    if offset == 0 || offset >= g.page_count() {
+                    if offset < 2 || g.page_count().saturating_sub(offset) < 2 {
                         out.push(VmbusProblem::RingOffsetOutside(c.relid));
                     }
                 }

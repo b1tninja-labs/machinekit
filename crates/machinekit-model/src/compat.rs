@@ -13,6 +13,12 @@
 //!   `SubType:1` is generation 1 and `SubType:2` generation 2.
 //! - `msdocs:hyperv-generation`: a VM's generation cannot be changed after it is created.
 //! - `sdm` §vol1.CPUID.00H and AMD PPR 57238 `CPUID_Fn00000000`: the vendor string is `EBX`, `EDX`, `ECX` of leaf 0.
+//! - `linuxhv:vmbus§5`: class and instance GUIDs identify a device; a guest treats an offer after a rescind as a new
+//!   device.
+//! - `linuxhv:hibernation§5`: relids can differ at every boot; on resume from hibernation a Linux guest matches the
+//!   offered primary channels to those it had and takes the new relids; it closes sub-channels before and opens new
+//!   ones after. The v6.6 code matches by instance GUID (`linuxsrc:drivers/hv/channel_mgmt.c@ffc253263a13`
+//!   §`find_primary_channel_by_offer`).
 //!
 //! Everything else a row requires is this crate's conservative choice and is marked in [`Row::unconfirmed`].
 //!
@@ -109,7 +115,7 @@ pub struct Offer {
     /// Interface instance GUID.
     pub instance: Guid,
     /// 0 for a primary channel. A sub-channel has its primary's GUIDs and an index of its own
-    /// ([`vmbus`](crate::vmbus), where the sharing is inferred).
+    /// ([`vmbus`](crate::vmbus) gives the sources).
     pub subchannel_index: u16,
 }
 
@@ -159,7 +165,8 @@ pub struct TargetProfile {
     pub offers: Option<Vec<Offer>>,
     /// Instances the target will rescind and offer again, or newly offer, with the guest told. Excuses a changed
     /// relid or an added channel only, never a missing channel or a changed interface. It covers the instance's
-    /// sub-channels too.
+    /// sub-channels too. A running Linux guest removes a rescinded device and sets the new offer up from nothing
+    /// (`linuxhv:vmbus§5`), so nothing here says that the device's state survives.
     pub reoffered: BTreeSet<Guid>,
 }
 
@@ -251,8 +258,10 @@ pub const MATRIX: &[Row] = &[
         check: Check::Vmbus,
         requires: "the same channels, by instance and sub-channel index, with the same interface and relid, unless \
                    declared re-offered; every sub-channel with its primary",
-        cites: &[],
-        unconfirmed: Some("the whole rule, and that a guest copes with a rescind and re-offer"),
+        cites: &["linuxhv:vmbus§5", "linuxhv:hibernation§5"],
+        unconfirmed: Some(
+            "that a difference prevents the move, and that a driver keeps its state across a rescind and re-offer",
+        ),
     },
 ];
 

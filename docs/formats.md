@@ -120,8 +120,10 @@ skipped. The first other line is `machinekit-profile 1 source` or `machinekit-pr
   `none supports_version`.
 
 A sub-channel has its primary channel's interface and instance GUIDs and an index of its own; the index is 0, a primary
-channel, when left out. That the GUIDs are shared is inferred, not read. The comparison matches offers by instance and
-index, and refuses a sub-channel whose primary is not listed. `reoffered <instance>` covers the instance's sub-channels.
+channel, when left out. The sharing is as Linux v6.6 expects it (`linuxsrc:include/linux/hyperv.h@ffc253263a13`
+§`struct vmbus_channel`, `drivers/hv/channel_mgmt.c` §`vmbus_process_offer`). The comparison matches offers by instance
+and index, and refuses a sub-channel whose primary is not listed. `reoffered <instance>` covers the instance's
+sub-channels.
 
 An absent directive is unknown; `none` says a list is known to be empty. Unknown directives, extra words and repeated
 values are errors, except that a repeated `cpuid` leaf or `offer` is kept and reported by the comparison. Input and

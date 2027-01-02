@@ -33,7 +33,7 @@ layouts against the PDF.
 | SynIC, synthetic timers | `tlfs-6.0b§11.8`, `§11.10`, `§12.5` |
 | Partition-wide Hyper-V state | `tlfs-6.0b§2.4`, `§2.6`, `§3.13`, `§4.2`, `§7.8`, `§12.7` |
 | M2 and M3 WHP rows | `msdocs:whp-*`: register names (`whp-whvvirtualprocessordatatypes`), state types, `whvsetuppartition`, partition properties, `whvgetcapability`, migration start/accept, `whvtranslategva`, `whvreadgparange`, `whvsuspendpartitiontime` |
-| Guest side of VMBus | `linuxhv:hibernation`, `linuxhv:vmbus` |
+| Guest side of VMBus | `linuxhv:hibernation`, `linuxhv:vmbus`; `linuxsrc:include/linux/hyperv.h@ffc253263a13` and `drivers/hv` (`connection.c`, `channel.c`, `channel_mgmt.c`, `hyperv_vmbus.h`, `ring_buffer.c`), as implemented by |
 | KVM structs and API | `linuxdoc:arch/x86/include/uapi/asm/kvm.h@ffc253263a13`, `linuxdoc:virt/kvm/api@ffc253263a13` (v6.6) |
 | ELF notes, vmcoreinfo | `elf:gabi§5.pheader.note-section`, `linuxdoc:admin-guide/kdump/vmcoreinfo@ffc253263a13`, `qemuspecs:vmcoreinfo` |
 
@@ -63,7 +63,8 @@ layouts against the PDF.
 - The VM Saved State Dump Provider pages and the VMBus kernel-mode client library pages are not in `msdocs`.
 - `sdkheaders` refuses until the owner accepts Microsoft's terms (`PRIMARYSOURCE_SDKHEADERS_ACCEPT_TERMS`); it was not set.
 - `linuxsrc` imports no `include/hyperv` or `drivers/hv`; `qemusrc` imports no migration, APIC, VMBus or WHPX file, and
-  `qemuspecs` has no migration document. Those rows stay **W** until the paths are added.
+  `qemuspecs` has no migration document. Those rows stay **W** until the paths are added. (Since then the guest
+  VMBus files named above have been read in `linuxsrc`; `include/hyperv` was not looked for again.)
 - VMBus host protocol and GPADL table: not in the TLFS. Windows kernel structure layouts: still U.
 - `.vmrs`, `.vmgs`, `.vmcx` byte layouts: nothing new. M7 layout rows stay G.
 

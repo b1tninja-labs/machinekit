@@ -404,8 +404,9 @@ fn features() {
             Some(false) => format!(
                 "the `{name}` family is not available in this build (Cargo feature `{name}`)"
             ),
-            // `mem` is the one family with a command: these arguments are a usage error.
+            // `mem` and `chain` have a command: these arguments are a usage error and a file that is not there.
             Some(true) if name == "mem" => "usage: ".into(),
+            Some(true) if name == "chain" => "cannot read leaf.avhdx".into(),
             Some(true) => format!("the `{name}` family is built in, but there is no `{name}`"),
         };
         assert!(err.contains(&expected), "{name}: {err}");

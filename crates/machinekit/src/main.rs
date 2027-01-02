@@ -5,6 +5,8 @@
 //! `validate` follows `diff`: 1 is a blocker, and a corrupt file is 2. So does `convert`: 1 is an output written with a
 //! loss, and 2 writes nothing. A family this build cannot serve is 2.
 
+#[cfg(feature = "chain")]
+mod chain;
 mod convert;
 mod diff;
 mod families;
@@ -19,8 +21,6 @@ use std::path::Path;
 use std::process::ExitCode;
 
 // Linked by their features; no command calls them yet.
-#[cfg(feature = "chain")]
-use machinekit_chain as _;
 #[cfg(feature = "kvm")]
 use machinekit_kvm as _;
 #[cfg(feature = "whp")]
@@ -47,8 +47,16 @@ ASSUMED to be the guest-physical address. Neither kind of file is loaded whole; 
 #[cfg(not(feature = "mem"))]
 const MEM_USAGE: &str = "";
 
+#[cfg(feature = "chain")]
+const CHAIN_USAGE: &str = "
+       machinekit chain <leaf.avhdx> [<parent> ...]
+chain takes every file of the chain: the leaf, then each parent, nearest first. Only those files are opened,
+read-only; a path recorded inside a file is printed and never followed.";
+#[cfg(not(feature = "chain"))]
+const CHAIN_USAGE: &str = "";
+
 fn usage() -> u8 {
-    eprintln!("{USAGE}{MEM_USAGE}");
+    eprintln!("{USAGE}{MEM_USAGE}{CHAIN_USAGE}");
     2
 }
 
@@ -142,7 +150,8 @@ fn run(command: &OsStr, rest: &[OsString]) -> u8 {
     let takes_files = ["inspect", "diff", "validate", "convert"]
         .iter()
         .any(|c| command == *c)
-        || (cfg!(feature = "mem") && command == "mem");
+        || (cfg!(feature = "mem") && command == "mem")
+        || (cfg!(feature = "chain") && command == "chain");
     if takes_files {
         if let Some(reason) = rest.iter().find_map(|a| families::input_refusal(a)) {
             return refuse(&reason);
@@ -158,6 +167,8 @@ fn run(command: &OsStr, rest: &[OsString]) -> u8 {
         Some("validate") => validate::run(rest),
         #[cfg(feature = "mem")]
         Some("mem") => mem::run(rest),
+        #[cfg(feature = "chain")]
+        Some("chain") => chain::run(rest),
         _ => {
             if let Some(reason) = families::refusal(command) {
                 return refuse(&reason);

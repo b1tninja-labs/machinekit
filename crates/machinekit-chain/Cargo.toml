@@ -7,8 +7,22 @@ license.workspace = true
 description = "machinekit chain family crate"
 publish = false
 
+[features]
+# The VHDX and AVHDX chain check. Off by default, so the checkpoint tree does not need `vhdkit`.
+vhdx = ["dep:vhdkit"]
+
 [dependencies]
 machinekit-core = { path = "../machinekit-core" }
+# The sibling VHDX reader (`ROADMAP.md`, `chain.vhdkit`): a checkout next to this repository.
+vhdkit = { path = "../../../vhdkit", optional = true }
+
+[dev-dependencies]
+# `write` makes the test images. It is not enabled outside tests.
+vhdkit = { path = "../../../vhdkit", features = ["write"] }
+
+[[test]]
+name = "chain"
+required-features = ["vhdx"]
 
 [lints]
 workspace = true

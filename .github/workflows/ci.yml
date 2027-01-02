@@ -8,8 +8,19 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: machinekit
     steps:
+      # `vhdkit` is a path dependency (`../vhdkit`), so the two are checked out side by side.
       - uses: actions/checkout@v4
+        with:
+          path: machinekit
+      - uses: actions/checkout@v4
+        with:
+          repository: b1tninja-labs/vhdkit
+          ref: 793f9344230d351157ce4e3b042c1935cc5bb883
+          path: vhdkit
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -20,6 +31,10 @@ jobs:
       - run: cargo test -p machinekit --no-default-features
       - run: cargo clippy -p machinekit --all-targets --all-features -- -D warnings
       - run: cargo test -p machinekit --all-features
+      - run: cargo clippy -p machinekit-chain --all-targets --no-default-features -- -D warnings
+      - run: cargo test -p machinekit-chain --no-default-features
+      - run: cargo clippy -p machinekit-chain --all-targets --all-features -- -D warnings
+      - run: cargo test -p machinekit-chain --all-features
       - run: cargo clippy -p machinekit-convert --all-targets --no-default-features -- -D warnings
       - run: cargo test -p machinekit-convert --no-default-features
       - run: cargo clippy -p machinekit-convert --all-targets --no-default-features --features whp -- -D warnings
@@ -31,7 +46,18 @@ jobs:
           RUSTDOCFLAGS: -D warnings
   msrv:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: machinekit
     steps:
+      # `vhdkit` is a path dependency (`../vhdkit`), so the two are checked out side by side.
       - uses: actions/checkout@v4
+        with:
+          path: machinekit
+      - uses: actions/checkout@v4
+        with:
+          repository: b1tninja-labs/vhdkit
+          ref: 793f9344230d351157ce4e3b042c1935cc5bb883
+          path: vhdkit
       - uses: dtolnay/rust-toolchain@1.85
       - run: cargo +1.85 test

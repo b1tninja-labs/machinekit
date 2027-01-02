@@ -151,13 +151,21 @@ fn memory_and_chain_depend_on_core_only() {
         dependencies(&manifest("machinekit-mem")),
         ["machinekit-core"]
     );
-    // `docs/architecture.md` also allows `vhdkit` for the chain, which is not used yet.
+    // `docs/architecture.md` also allows `vhdkit` for the chain (`ROADMAP.md`, `chain.vhdkit`).
     let chain = dependencies(&manifest("machinekit-chain"));
     assert!(
         chain
             .iter()
             .all(|d| d == "machinekit-core" || d == "vhdkit")
     );
+}
+
+/// `ROADMAP.md` M4: the chain library opens no file, so it cannot follow a path found in one.
+#[test]
+fn chain_opens_nothing() {
+    for (path, text) in sources_of("machinekit-chain") {
+        assert_eq!(impure_import(&text), None, "{}", path.display());
+    }
 }
 
 #[test]

@@ -13,6 +13,7 @@ dependencies = [
  "machinekit-mem",
  "machinekit-model",
  "machinekit-whp",
+ "vhdkit",
 ]
 
 [[package]]
@@ -20,6 +21,7 @@ name = "machinekit-chain"
 version = "0.1.0"
 dependencies = [
  "machinekit-core",
+ "vhdkit",
 ]
 
 [[package]]
@@ -65,3 +67,7 @@ dependencies = [
  "machinekit-core",
  "machinekit-model",
 ]
+
+[[package]]
+name = "vhdkit"
+version = "0.2.0"

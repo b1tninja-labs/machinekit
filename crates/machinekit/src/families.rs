@@ -1,7 +1,7 @@
 //! The state families, and what the CLI says about one it cannot serve.
 //!
-//! A family with a crate is a Cargo feature of the same name. A family without one has no feature yet. No command
-//! reads a family's own files, so a request for a family other than `mem` is always refused, by name, with exit 2.
+//! A family with a crate is a Cargo feature of the same name. A family without one has no feature yet. Only `mem` and
+//! `chain` have a command, so a request for any other family is refused, by name, with exit 2.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -41,11 +41,6 @@ pub(crate) fn refusal(word: &OsStr) -> Option<String> {
         }
         Build::LeftOut => {
             format!("the `{name}` family is not available in this build (Cargo feature `{name}`)")
-        }
-        Build::Included if name == "chain" => {
-            "the `chain` family is built in, but there is no `chain` command: it reads a JSON checkpoint export, \
-             not AVHDX files"
-                .into()
         }
         Build::Included => {
             format!("the `{name}` family is built in, but there is no `{name}` command")

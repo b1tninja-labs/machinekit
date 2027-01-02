@@ -14,7 +14,7 @@ Created when the first `ROADMAP.md` row of the crate lands, not before. `machine
 | `machinekit-xen`, `machinekit-qemu`, `machinekit-kvm` | readers (and later writers) of those families' state, mapped to the model | core, model | forbidden |
 | `machinekit-hyperv-vmrs` | the trait and parsing for Hyper-V saved state; the real adapter over the dump-provider API is a **separate package outside this workspace** | core, model | forbidden (adapter: allowed, separate) |
 | `machinekit-mem` | `GuestMemory`, flat/sparse, ELF-core reader, GVA translation (crash-dump and LiME readers are not built) | core | forbidden |
-| `machinekit-chain` | VHDX/AVHDX chain and checkpoint tree over `vhdkit` | core | forbidden |
+| `machinekit-chain` | checkpoint tree from a JSON export; with feature `vhdx`, the VHDX/AVHDX chain check over `vhdkit` | core; `vhdkit` with `vhdx` | forbidden |
 | `machinekit-convert` | conversions between families through the model | core, model, families by feature | forbidden |
 | `machinekit` (`crates/machinekit`) | the command line | core, model, and the crates its features name | forbidden |
 | `machinekit-live` (later, `own.live`) | read-only live WHP reader | core | may need `unsafe`; or reuse the consumer's bindings |
@@ -100,7 +100,8 @@ This is the habit of the sibling Rust readers (`vhdkit`, `cabkit`); `vhdkit` is 
 
 ## Read-only
 
-No function in the library opens a file for writing: `machinekit-convert` returns bytes. The one command that writes a
+No function in the library opens a file for writing: `machinekit-convert` returns bytes, and `machinekit-chain` takes
+the caller's `ByteSource`s and opens nothing. The one command that writes a
 file is `machinekit convert` (§CLI), to a path the caller names, and it refuses to write over its input. No code path
 touches a Hyper-V service, WMI, a VM directory or a registry. The live reader (later) is a separate crate so the pure
 crates can be audited as having no I/O.
@@ -117,11 +118,21 @@ crates can be audited as having no I/O.
                                                  hex dump
     machinekit mem translate <file> <cr3> <gva> [--format raw|elf] [--base <gpa>] [paging options]
                                                  page-table walk with each level
-    machinekit chain <leaf.avhdx>                parent chain and GUID check
+    machinekit chain <leaf.avhdx> [<parent> ...] parent chain and GUID check
 
-Built: `inspect`, `validate`, `diff`, `convert` and `mem` (feature `mem`); the `chain` command is not. `machinekit <family> ...`
-for a family with no command, and any of the built commands given a `.vmrs` file, say which family is not available
-and exit 2. A `chain` command needs an AVHDX reader: `machinekit-chain` reads a JSON checkpoint export.
+Built: `inspect`, `validate`, `diff`, `convert`, `mem` (feature `mem`) and `chain` (feature `chain`). `machinekit
+<family> ...` for a family with no command, and any of the built commands given a `.vmrs` file, say which family is not
+available and exit 2.
+
+`chain` takes every file of the chain from the command line, the leaf first, then each parent, nearest first, and opens
+only those, read-only. A parent locator holds paths; they are printed (escaped and cut to a bound) and their last
+component is compared with the supplied file names, but none is followed. A link holds when the `DataWriteGuid` of the
+next file's header is the child's `parent_linkage` or `parent_linkage2` (`openspecs:MS-VHDX§2.6.2.6.3`). `vhdkit`
+observed that a child Windows made and nothing wrote to has its parent's `DataWriteGuid`, so GUIDs alone cannot order
+such files; the recorded file name decides, and where it does not, the order given is taken and a note says so. A
+Virtual Disk ID or virtual size that differs is a note, not a problem. Every problem is listed, not only the first.
+Exit 0 for an intact chain, 1 for any problem (a file that is not a VHDX included), 2 for usage, more than 64 files or
+a file that cannot be opened. The checkpoint tree has no command.
 
 `mem` takes a flat dump or an ELF core file. Without `--format`, a file whose first four bytes are the ELF magic is
 read as a core file and any other as a flat dump; `--format raw` reads an ELF file as bytes, `--format elf` insists on
